@@ -58,6 +58,8 @@ Stop and start can also return:
 |---|---|---|
 | 400 | `session_state_not_allowed` | Stop: the session is finished or cancelled. |
 | 400 | `session_not_in_ready_state` | Start: there is nothing to start or continue. |
+| 402 | `credits_insufficient` | Start: the user's credit balance is not positive. A managed user gets 402 `platform_spend_limit_reached` instead; see [Limits and production](#limits-and-production). |
+| 409 | `session_user_closed` | Start: the session was closed by the user (`POST /v2/sessions/{id}/close`). |
 | 429 | `too_many_requests` | Stop or start: the session is busy with another change. Send the request again. |
 
 For a managed user, routes that make the agent work can also return the
@@ -169,8 +171,9 @@ For a managed user, the record of credit use is
 A *partner* is a business that builds on Pine through the Platform API. Each
 end user of its product is a *managed user*, and the partner acts for it with
 its key. Everything before this part applies to a managed user too, except
-signing in (a partner uses its key) and the routes in
-[What a managed user cannot do](#what-a-managed-user-cannot-do). The steps:
+signing in (a partner uses its key), the `pine` CLI of the Python SDK, and the
+routes in [What a managed user cannot do](#what-a-managed-user-cannot-do). The
+steps:
 
 1. [Get a key](#get-a-key).
 2. [Create a managed user](#create-a-managed-user) for each end user, and store
@@ -370,11 +373,13 @@ before any other check:
   managed user has no computer.
 - Signup onboarding: `POST /v2/users/{id}/onboarding/analysis` and
   `POST /v2/users/{id}/onboarding/tasks`. A managed user has no signup.
+- A phone call to the user's own phone:
+  `POST /v2/sessions/{id}/call?channel=phone`.
 
 ### Session settings
 
 A managed user can read and set these settings; other users, except Pine
-test accounts, get 403. Set them before you send the first message, so that
+test accounts, get 403 `forbidden`. Set them before you send the first message, so that
 this message already uses them.
 
 | Request | What it does | SDK |
@@ -442,7 +447,7 @@ a switch that turns recording on or off:
 
 It defaults to `"disabled"` for all users, and either value may be set.
 Omitted fields stay unchanged; `null` is invalid. A call already placed keeps
-the setting it had when it was created. The Python SDK does not set it yet.
+the setting it had when it was created.
 
 ### Limits and production
 
@@ -481,9 +486,8 @@ idempotent per `external_id`, so a retry never creates a duplicate.
 disappear.
 
 **Socket.IO connections.** A partner has at most 1000 concurrent Socket.IO
-connections; a handshake past that is closed. A connection is also closed at
-once when access is suspended, the key is revoked, or the managed user is
-banned or archived.
+connections; a handshake past that is closed. When the server closes other
+connections is described in [Connect](socketio.md#connect).
 
 **Following a task.** Hold a Socket.IO connection to get each event as it
 happens. Without one, poll the session's `state`, its messages and its

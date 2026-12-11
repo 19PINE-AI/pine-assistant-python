@@ -121,6 +121,19 @@ the agent has finished speaking, and the complete `session:text` is the durable
 record, read back from history. Assemble the parts by `message_id` rather than
 waiting for the complete message to arrive live.
 
+## Other events
+
+The server emits many more events than the supported surface. An unsupported
+event may be renamed, have its payload changed, or stop being emitted, without
+notice. Tolerating one is required; depending on one is not.
+
+Some of them are questions to the user. Ignoring one leaves the conversation
+suspended, and the composer stays open — show the message text and let the
+user answer in ordinary conversation. Never fabricate an answer: the formats
+have no representation for refusal, and an empty submission is
+indistinguishable from empty answers, so the agent may act on it. Sending
+nothing is safe.
+
 ## What to respond to
 
 Pine works the way a person would: a message is acknowledged, then reasoned
@@ -136,8 +149,9 @@ in which each side answers the other's filler.
 `session:state` reports where the task stands, and several of its values say
 that nothing further will arrive until something changes outside the session:
 
-- `credits_exhausted` and `task_paused`: waiting on the account, not on the
-  agent.
+- `credits_exhausted`: waiting on the account, not on the agent.
+- `task_paused`: the task was stopped, or, for a managed user, a limit of the
+  partner was reached. It waits for `POST /v2/sessions/{id}/start`. See [How a task runs](http-api.md#how-a-task-runs).
 - `task_finished` and `task_cancelled`: the task is over.
 
 Two more events state a stop outright:
@@ -153,7 +167,8 @@ message, with `referenced_sessions: [{"session_id": "<old id>"}]` in the
 
 ## Handle a disconnect
 
-A connection can drop at any time. The server does not send again the events
+A connection can drop at any time, and it can stay open after delivery has
+stopped. The server does not send again the events
 that you missed while you were disconnected. After a drop:
 
 1. Connect again and wait for `ready`.

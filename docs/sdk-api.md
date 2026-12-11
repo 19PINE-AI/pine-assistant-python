@@ -14,8 +14,10 @@ before a request, and examples. What a route, a state or an error means is in
 
 ### Clients
 
-`AsyncPineAI` has REST and real-time Socket.IO. `PineAI` has REST only, with
-the same arguments.
+`AsyncPineAI` has REST and real-time Socket.IO. `PineAI` has REST only. Both
+take `access_token`, `user_id` and `api_key`, but their positional order
+differs: `PineAI`'s second parameter is `base_url`, and its `user_id` is
+keyword-only. Pass these arguments by keyword.
 
 | Arguments | Mode |
 |---|---|
@@ -179,8 +181,8 @@ is read as work still running: an agent that says "placing the call now" and
 starts a call is not finished, and the wait stays long.
 
 A turn also ends when `session:state` settles — `task_finished`,
-`task_cancelled`, `credits_exhausted` or `task_paused`. The last two stop on the
-account rather than on the agent.
+`task_cancelled`, `credits_exhausted` or `task_paused`. What each means is in
+[When a session cannot proceed](socketio.md#when-a-session-cannot-proceed).
 
 Nothing else ends a turn, so a turn whose last event is neither content nor a
 settled state waits. Pass `turn_timeout` to bound it in wall-clock seconds;
@@ -209,16 +211,10 @@ async for event in client.chat(session_id, "..."):
         continue          # or handle it yourself, at your own risk
 ```
 
-An unsupported event may be renamed, have its payload changed, or stop being
-emitted, without notice and without a version change. Tolerating one is
-required; depending on one is not. To send one, use `client.emit_event(...)`.
-
-Some of them are questions to the user that the SDK has no interface for.
-Ignoring one leaves the conversation suspended, and the composer stays open —
-show the message text and let the user answer in ordinary conversation. Never
-fabricate an answer: the formats have no representation for refusal, and an
-empty submission is indistinguishable from empty answers, so the agent may act
-on it. Sending nothing is safe.
+An unsupported event may also change without a new SDK version. To send one,
+use `client.emit_event(...)`. Some of them are questions to the user that the
+SDK has no interface for. What to do with them is in
+[Other events](socketio.md#other-events).
 
 ### Continuing an existing session
 
@@ -248,8 +244,8 @@ remove = client.on_reconnect(lambda: asyncio.create_task(reload(session_id)))
 ```
 
 Rebuild on every join, on every reconnect, and whenever a session you are
-tracking has been silent for a while: a connection can stay open after delivery
-has stopped.
+tracking has been silent for a while; see
+[Handle a disconnect](socketio.md#handle-a-disconnect).
 
 `rebuild()` returns messages of every type, including unsupported ones.
 Filtering them is yours to do.
@@ -265,8 +261,10 @@ from pine_assistant import S2CEvent
 
 if event.type == S2CEvent.SESSION_STATE:
     state = (event.data or {}).get("content")
-    if state in ("credits_exhausted", "task_paused"):
+    if state == "credits_exhausted":
         ...   # waiting on the account, not on the agent
+    if state == "task_paused":
+        ...   # waiting for sessions.start_task()
     if state in ("task_finished", "task_cancelled"):
         ...   # the task is over
 if event.type == S2CEvent.SESSION_RESTRICTION:
@@ -352,7 +350,7 @@ await client.sessions.send_message(session_id, "Book a table for tomorrow at 7 p
 Every error from the server is a `PineAIError` with `code` and `status_code`.
 Some methods raise a subclass: `PlatformError` from `platform.*`, `AuthError`
 from `auth.*`, and `SessionError` from `sessions.list`, `get`, `get_config`,
-`update_config`, `send_message`, `history` and `outcomes`. Other `sessions`
+`update_config`, `send_message`, `history`, `outcomes` and `end_task`. Other `sessions`
 methods, such as `create` and `start_task`, raise `PineAIError` itself.
 `connect()` raises `ConnectionError`.
 
@@ -369,10 +367,8 @@ every SDK error, an error never reproduces the upstream body, the key, the
 ## Platform API (partners)
 
 This part lists the SDK API that a partner uses to act for its managed users.
-Everything before this part also works for a managed user, except signing in
-(a partner uses its key), the CLI, and the routes in
-[What a managed user cannot do](http-api.md#what-a-managed-user-cannot-do).
-The partner flow, how to get a key, what each route and error means, and the
+What applies to a managed user is stated in
+[Platform API (partners)](http-api.md#platform-api-partners). The partner flow, how to get a key, what each route and error means, and the
 partner's limits are in
 [Platform API (partners)](http-api.md#platform-api-partners) and
 [Limits and production](http-api.md#limits-and-production).
@@ -510,6 +506,7 @@ What each setting does, who may use it, its defaults and the errors are in
   `None` when an older server omits it. It is read as a plain string, so a
   mode added later by the server still parses. The SDK does not choose product
   defaults locally.
+- `update_config()` does not set `recording_disclosure` yet.
 - Both `AsyncPineAI` and `PineAI` support these settings. Errors are raised as
   `SessionError`. When unsure whether a change was saved, call `get_config()`.
 
