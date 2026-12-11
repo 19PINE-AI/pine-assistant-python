@@ -354,8 +354,11 @@ the arguments it was returned for.
 
 - `managed_users`: all your managed users, banned and archived ones included.
   Creating one fails once `used` reaches `limit`.
-- `running_sessions`: sessions in `task_processing`. Starting or resuming a
-  task fails once `used` reaches `limit`.
+- `running_sessions`: your managed users' sessions that are executing a task
+  (in `task_processing`). Starting or resuming a task fails once `used`
+  reaches `limit`. Chats that are not tasks, sessions that have not started or
+  are paused, deleted sessions, sessions with no recent activity, and sessions
+  of banned or archived managed users do not count.
 - `monthly_credits`: the credits used in the current UTC calendar month,
   `[period_start, period_end)`. New work is refused once `used` reaches
   `limit`.
@@ -409,7 +412,8 @@ the monthly figure.
 
 `GET /platform/v1/usage/sessions` needs a range and takes optional
 `external_id`, `cursor` and `limit`. The response `data` is
-`{"sessions": [...], "next_cursor"}`, by `session_id` descending:
+`{"sessions": [...], "next_cursor"}`, one row per session and managed user
+charged in it, by `session_id` descending:
 
 | Member | Meaning |
 |---|---|

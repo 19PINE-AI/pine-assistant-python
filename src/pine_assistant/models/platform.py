@@ -39,7 +39,6 @@ class ManagedUser(BaseModel):
         return SessionInfo.normalize_id(value)
 
 
-
 class CountQuota(BaseModel):
     """A count limit and the current count."""
 
