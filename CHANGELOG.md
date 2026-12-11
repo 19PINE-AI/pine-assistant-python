@@ -9,6 +9,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### New
 
+- **Read quotas, balance and credit usage.** A partner client calls
+  `platform.quotas.get()`, `platform.billing.get_balance()`,
+  `list_balance_transactions()`, `platform.usage.get()`, `list_sessions()` and
+  `list_session_charges()`, on both async and sync clients; lists carry
+  `next_cursor`. See docs/http-api.md for what the figures mean.
 - **Choose AI disclosure.**
   `sessions.update_config(ai_disclosure="on_request")` sets whether the
   assistant says it is an AI, on both async and sync clients. Requires a

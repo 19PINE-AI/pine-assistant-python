@@ -48,6 +48,9 @@ async with AsyncPineAI(api_key=key, user_id=user.id) as client:
 | `platform.managed_users.update(external_id, *, email=None, name=None, phone=None, assistant=None)` | `ManagedUser` after the change. |
 | `settings.assistant_identities()` | `AssistantIdentityCatalog`: the identities to choose an assistant from. |
 
+The partner client also reads its limits, balance and credit usage; see
+[Quotas, balance and usage](#quotas-balance-and-usage).
+
 `ManagedUser` has `id`, `external_id`, `email`, `name`, `phone`, `assistant`
 and `created_at`. Pass `id` as `user_id`. `assistant` is a
 `ManagedUserAssistant` with `identity_id` and `name`, or `None` when the user
@@ -312,3 +315,84 @@ Error messages never contain the key, the `external_id` or the user ID.
 | `validate_client_now_date(value)` | Checks that a `client_now_date` has a UTC offset. |
 | `API_KEY_PREFIXES` | The prefixes that a valid key starts with. |
 | `MANAGED_USER_HEADER` | `"Pine-Managed-User-Id"` |
+
+## Quotas, balance and usage
+
+A partner client reads its own limits, what it owes, and the credits its
+managed users used. Each method sends one request and returns one figure or
+one page. What each figure means is described in
+[docs/http-api.md](http-api.md#quotas-balance-and-usage).
+
+| Method | Returns |
+|---|---|
+| `platform.quotas.get()` | `Quotas` |
+| `platform.billing.get_balance()` | `CreditBalance` |
+| `platform.billing.list_balance_transactions(*, starting_at=None, ending_before=None, cursor=None, limit=None)` | `BalanceTransactionsPage` |
+| `platform.usage.get(*, starting_at, ending_before)` | `CreditUsage` |
+| `platform.usage.list_sessions(*, starting_at, ending_before, external_id=None, cursor=None, limit=None)` | `SessionUsagePage` |
+| `platform.usage.list_session_charges(session_id, *, starting_at=None, ending_before=None, cursor=None, limit=None)` | `SessionChargesPage` |
+
+`PineAI` has the same methods. They need a client built with `api_key`; with
+`user_id` too, they still act as the partner and send no
+`Pine-Managed-User-Id`.
+
+### Arguments
+
+- `starting_at` and `ending_before` are timezone-aware `datetime` values,
+  sent in UTC. `usage.get()` and `usage.list_sessions()` need both; the other
+  methods take both or neither.
+- `cursor`, `limit` and `external_id` are not sent when `None`, so the server
+  default applies.
+- A naive `datetime`, a string time, only one end of a range, a `limit`
+  outside 1 to 100, an empty `cursor`, an invalid `external_id` or an invalid
+  `session_id` raises `ValueError` before any request is sent. The server
+  checks the span and the order of the range.
+
+To read every page, pass `next_cursor` back as `cursor` with the same other
+arguments until it is `None`:
+
+```python
+from datetime import datetime, timezone
+from decimal import Decimal
+
+november = {
+    "starting_at": datetime(2026, 11, 1, tzinfo=timezone.utc),
+    "ending_before": datetime(2026, 12, 1, tzinfo=timezone.utc),
+}
+cursor = None
+while True:
+    page = await partner_client.platform.usage.list_sessions(**november, cursor=cursor, limit=100)
+    for row in page.sessions:
+        print(row.managed_user.external_id, row.session_id, Decimal(row.credits_used))
+    if page.next_cursor is None:
+        break
+    cursor = page.next_cursor
+```
+
+### Models
+
+The models keep the server's values: credit amounts and times are `str`, as
+sent. Use `decimal.Decimal` for credit arithmetic.
+
+| Model | Members |
+|---|---|
+| [`Quotas`](http-api.md#quotas) | `managed_users: CountQuota`, `running_sessions: CountQuota`, `monthly_credits: MonthlyCreditsQuota` |
+| `CountQuota` | `used: int`, `limit: int` |
+| `MonthlyCreditsQuota` | `used: str`, `limit: str`, `period_start: str`, `period_end: str` |
+| [`CreditBalance`](http-api.md#balance) | `credits_used: str`, `credits_granted: str`, `credits_paid: str`, `credits_outstanding: str` |
+| [`BalanceTransactionsPage`](http-api.md#balance-transactions) | `balance_transactions: list[BalanceTransaction]`, `next_cursor: str \| None` |
+| `BalanceTransaction` | `id: str`, `type: str`, `credits: str`, `description: str \| None`, `payment: BalanceTransactionPayment \| None`, `reversed_transaction_id: str \| None`, `created_at: str` |
+| `BalanceTransactionPayment` | `amount: str`, `currency: str`, `reference: str \| None`, `paid_at: str` |
+| [`CreditUsage`](http-api.md#usage) | `starting_at: str`, `ending_before: str`, `credits_used: str` |
+| [`SessionUsagePage`](http-api.md#usage-per-session) | `sessions: list[SessionUsage]`, `next_cursor: str \| None` |
+| `SessionUsage` | `session_id: str \| None`, `managed_user: ManagedUserReference`, `credits_used: str`, `first_charged_at: str`, `last_charged_at: str` |
+| `ManagedUserReference` | `id: str`, `external_id: str` |
+| [`SessionChargesPage`](http-api.md#charges-of-a-session) | `charges: list[SessionCharge]`, `next_cursor: str \| None` |
+| `SessionCharge` | `id: str`, `credits: str`, `group_id: str \| None`, `charged_at: str` |
+
+### Errors
+
+A failure raises `PlatformError` with the status and code listed in
+[docs/http-api.md](http-api.md#errors), including 429 `too_many_requests`;
+the SDK does not retry. A response that does not match the model raises
+`PlatformError` with code `invalid_response`.

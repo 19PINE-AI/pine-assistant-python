@@ -217,6 +217,22 @@ example 401 for a bad key, 403 for a suspended partner, 404
 Like every SDK error, it never reproduces the upstream body, the key, the
 `external_id` or the user ID.
 
+### Reporting: quotas, balance and usage
+
+The partner client also reads its own limits (`platform.quotas`), what it owes
+(`platform.billing`) and the credits its managed users used (`platform.usage`).
+
+```python
+quotas = await partner_client.platform.quotas.get()
+print(quotas.monthly_credits.used, "of", quotas.monthly_credits.limit)
+```
+
+The methods and models are listed in
+[docs/sdk-api.md](https://github.com/19PINE-AI/pine-assistant-python/blob/main/docs/sdk-api.md#quotas-balance-and-usage).
+What each figure means, the range and page rules, the rate limit and the
+errors are in
+[docs/http-api.md](https://github.com/19PINE-AI/pine-assistant-python/blob/main/docs/http-api.md#quotas-balance-and-usage).
+
 ## Quick Start (Sync REST)
 
 `PineAI` is a synchronous REST client. It returns values directly for auth and
