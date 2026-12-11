@@ -1,16 +1,193 @@
-# HTTP API for managed users
+# HTTP API
 
-This page describes the raw HTTP API that a partner (a business that builds on
-Pine) uses to act for its managed users.
+This page describes the raw HTTP API of Pine. Part 1 applies to everyone: a
+Pine user who signs in with email, and a partner acting for one of its managed
+users. [Platform API (partners)](#platform-api-partners) adds what only a
+partner uses. For the Python SDK, see [docs/sdk-api.md](sdk-api.md).
 
-## Get a key
+## Response format
+
+All paths start with `https://www.19pine.ai/api`.
+
+- Success: `{"status": "success", "data": ...}`
+- Error: `{"status": "error", "error": {"code": "...", "message": "..."}}`
+
+Use `error.code` in your code. The `message` text can change.
+
+## Sign in
+
+A Pine user signs in with a code sent to their email:
+
+1. `POST /v2/auth/email/request` with `{"email": "..."}`. Keep the returned
+   `request_token`. The code expires after 10 minutes. Email and IP rate
+   limits apply: do not send the request again automatically after a failure.
+2. `POST /v2/auth/email/verify` with `{"email": "...", "code": "...", "request_token": "..."}`.
+   If no account has this email, Pine creates one. Store the returned
+   `access_token` securely. `id` is the user ID.
+3. Send `Authorization: Bearer <access_token>` on each request.
+   `GET /v2/auth/me` returns `{"user_id": "<id>"}`.
+
+A partner does not sign in. It sends its key and the managed user's ID; see
+[Act for a managed user](#act-for-a-managed-user).
+
+## Session routes
+
+These routes take `Authorization: Bearer <access_token>`, or a partner's two
+headers from [Act for a managed user](#act-for-a-managed-user).
+
+| Request | What it does | SDK |
+|---|---|---|
+| `GET /v2/auth/me` | Returns `{"user_id": "<id>"}`. | `auth.me()` |
+| `POST /v2/sessions` | Creates a session. | `sessions.create()` |
+| `GET /v2/sessions` | Lists the user's sessions. | `sessions.list()` |
+| `GET /v2/sessions/{id}` | Returns one session. | `sessions.get()` |
+| `POST /v2/sessions/{id}/messages` | Sends a message. Body: `{"content": "...", "client_now_date": "..."}`; `client_now_date` is optional, see "The user's time". | `sessions.send_message()` |
+| `GET /v2/sessions/{id}/messages` | Reads the stored messages, newest first. | `sessions.history()` |
+| `POST /v2/sessions/{id}/start` | Starts a prepared or paused task, or continues a stopped session. See "Stop and continue". | `sessions.start_task()` |
+| `POST /v2/sessions/{id}/stop` | Stops the agent. See "Stop and continue". | `sessions.stop_task()` |
+| `POST /v2/sessions/{id}/close` | Closes the session as finished by the user. This is not a completion. Only a session whose `can_close_session` is `true` can be closed. | `sessions.end_task()` |
+| `GET /v2/sessions/{id}/outcomes` | Lists the session's outcomes. | `sessions.outcomes()` |
+
+The session settings, `GET` and `PUT /v2/sessions/{id}/config`, are in
+[Session settings](#session-settings).
+
+Stop and start can also return:
+
+| Status | Code | Cause |
+|---|---|---|
+| 400 | `session_state_not_allowed` | Stop: the session is finished or cancelled. |
+| 400 | `session_not_in_ready_state` | Start: there is nothing to start or continue. |
+| 429 | `too_many_requests` | Stop or start: the session is busy with another change. Send the request again. |
+
+For a managed user, routes that make the agent work can also return the
+errors in [Limits and production](#limits-and-production).
+
+`GET /v2/sessions/{id}/messages` takes two optional query values: `limit`
+(1-100, default 30) and `before_message_id`. Each message has `message_id`,
+`type`, `version`, `data` (a JSON string) and `created_at`. To read older
+messages, send the returned `next_message_id` as `before_message_id`. An empty
+`next_message_id` means there are no older messages.
+A reply appears in this list only after the agent finishes it. This can take
+a minute or more. Socket.IO shows the reply at once. If the `state` changed
+but the reply is missing, read again later.
+
+## How a task runs
+
+1. Create a session and send the user's request as a message.
+2. The agent talks with the user to get the information that it needs.
+3. The agent prepares the task. The task then starts on its own, as it does for
+   a normal Pine user.
+4. The agent does the task. It can ask the user more questions.
+5. The task ends.
+
+The session's `state` shows where the task is:
+
+| `state` | Meaning |
+|---|---|
+| `init` | The session is new. |
+| `chat` | The agent talks with the user. |
+| `task_ready` | The task is prepared. It usually starts on its own. If the running-task limit is reached, it stays here: call `start` later. |
+| `task_processing` | The task runs. |
+| `task_paused` | The task is paused because you stopped it, or because a limit is reached. Call `start` to continue (after the limit allows it). |
+| `task_finished` | The task is done. Read the result as described in [Where the result is](#where-the-result-is). |
+| `task_cancelled` | The task was cancelled. |
+
+## Stop and continue
+
+`POST /v2/sessions/{id}/stop` stops the agent:
+
+| `state` when you stop | What happens |
+|---|---|
+| `chat` | The agent starts no new action, and the task does not start on its own. A reply or action already in progress finishes. The `state` stays `chat`. |
+| `task_ready` | The task does not start on its own. |
+| `task_processing` | The task pauses (`task_paused`). The agent starts no new action. A phone call that is not dialed yet is not dialed, and a call in progress is hung up. |
+| `init`, `task_paused`, or already stopped | Nothing changes. The answer is 200. |
+
+To continue, call `POST /v2/sessions/{id}/start`. A message sent while the
+session is stopped is saved but does not continue it. You can send the user's
+message before or after `start`; before is better, because the agent then reads
+the message before it goes on. If you start first, the agent may continue the
+stopped step (for example, place the call) before the message arrives.
+
+## Talk with the agent
+
+We recommend Socket.IO ([docs/socketio.md](socketio.md)) to talk with the
+agent. You get its replies, its questions and each change of `state` as they
+happen.
+
+Over HTTP only, send messages with `POST /v2/sessions/{id}/messages`. Read the
+replies and the `state` with `GET /v2/sessions/{id}/messages` and
+`GET /v2/sessions/{id}`.
+
+## The user's time
+
+The agent must know the user's time zone to understand words such as
+"tomorrow at 9 am". Send the user's current local time, with its UTC offset,
+as `client_now_date` with each message. The Pine app does the same.
+
+- The value is an RFC 3339 time with an offset, for example
+  `2026-10-21T09:00:00-04:00`. Pine uses only the offset.
+- A value without an offset is ignored.
+- If a session never got `client_now_date`, the agent uses UTC. After one
+  message with it, the agent keeps that offset until a message brings a new
+  one.
+- On Socket.IO, put the same field in the `session:message` data.
+
+## Where the result is
+
+The session's `state` tells you that a task ended: `task_finished` or
+`task_cancelled`. An empty page of messages, or an event that you do not know,
+does not mean that the task ended. Read the result from these places:
+
+| Where | What it is for |
+|---|---|
+| The `session:task_finished` message, live on Socket.IO or in the stored messages | The task's conclusion. `status` is, for example, `succeeded`, `failed`, `partially_succeeded` or `user_closed`. The optional `completion` carries the result as text in `result_title`, `result_description` and `outcome_narrative`. `completion.summary` holds figures; its `brief` is a short text. |
+| `GET /v2/sessions/{id}/outcomes` | The session's stored outcomes (`session:outcome_updated` messages), newest first. They stay readable after the session is finished or closed. An empty list is not an error. |
+| `session:tool_status` messages | One operation each, such as a phone call. `summary.text` is the result of that operation. |
+| The agent's text messages | The conversation with the user. Use `state`, not the last message, to know that a task ended. |
+
+The credits in a completion summary or a tool status are figures for display.
+For a managed user, the record of credit use is
+[Quotas, balance and usage](#quotas-balance-and-usage).
+
+## Platform API (partners)
+
+A *partner* is a business that builds on Pine through the Platform API. Each
+end user of its product is a *managed user*, and the partner acts for it with
+its key. Everything in Part 1 applies to a managed user. The steps:
+
+1. [Get a key](#get-a-key).
+2. [Create a managed user](#create-a-managed-user) for each end user, and store
+   its `id`.
+3. [Act for the managed user](#act-for-a-managed-user) with the key and that
+   `id`.
+4. Create a session and send the user's request. The task then starts on its
+   own; see [How a task runs](#how-a-task-runs).
+5. Follow the task on Socket.IO or over HTTP; see
+   [Talk with the agent](#talk-with-the-agent) and
+   [Where the result is](#where-the-result-is).
+6. Check your limits and costs; see
+   [Limits and production](#limits-and-production) and
+   [Quotas, balance and usage](#quotas-balance-and-usage).
+
+### Get a key
 
 To get a Platform API secret key, contact support@19pine.ai.
 
-Keep the key on your servers. Do not put it in browser or mobile code, in
-prompts, or in logs.
+Keep the key on your servers: read it from an environment variable or secret
+store. Do not put it in browser, mobile or other client-side code, in prompts,
+or in logs.
 
-## Managed users
+A key's prefix tells where it works: a `pine_sk_live_` key works only against
+production, and a `pine_sk_test_` key only against non-production
+environments. A key used against another environment returns 401
+`unauthorized`.
+
+Send a key only over HTTPS. A key that was ever sent over plain HTTP is
+exposed, even if the request seemed to succeed: ask Pine to revoke it and
+issue a new one.
+
+### Managed users
 
 All managed users of one partner use that partner's credits. A partner can
 limit the total credits that its managed users use.
@@ -20,16 +197,10 @@ own `external_id` when you create it. Pine gives it a Pine user ID, `id`. Store
 `id` in your own user table: you need it for every request that acts for the
 user.
 
-### Response format
+The `/platform/v1` routes take only `Authorization: Bearer <key>`. Their
+request bodies are limited to 4 KiB.
 
-All paths start with `https://www.19pine.ai/api`.
-
-- Success: `{"status": "success", "data": ...}`
-- Error: `{"status": "error", "error": {"code": "...", "message": "..."}}`
-
-Use `error.code` in your code. The `message` text can change.
-
-### Create a managed user
+#### Create a managed user
 
 `POST /platform/v1/managed-users` with `Authorization: Bearer <key>`.
 
@@ -63,7 +234,7 @@ cannot do email tasks.
 Errors: 400 `invalid_request`, 401 `unauthorized`, 403
 `platform_access_suspended`, 409 `platform_managed_user_limit_reached`.
 
-### Get a managed user
+#### Get a managed user
 
 `GET /platform/v1/managed-users/{external_id}` with `Authorization: Bearer <key>`.
 Percent-encode `external_id` in the path (for example `|` is `%7C`).
@@ -71,7 +242,7 @@ Percent-encode `external_id` in the path (for example `|` is `%7C`).
 It returns the same managed user as create. A user that does not exist, or that
 belongs to another partner, returns 404 `platform_managed_user_not_found`.
 
-### Update a managed user
+#### Update a managed user
 
 `PATCH /platform/v1/managed-users/{external_id}` with `Authorization: Bearer <key>`.
 
@@ -138,59 +309,58 @@ Pine-Managed-User-Id: <id>
 | Status | Code | Cause |
 |---|---|---|
 | 400 | `invalid_request` | One of the two headers is missing, the header is sent more than once, or the ID is not in the form above. |
-| 401 | `unauthorized` | The key is wrong or revoked. |
+| 401 | `unauthorized` | The key is malformed, unknown, revoked, or issued for another environment. |
 | 403 | `platform_access_suspended` | The partner is suspended. |
 | 403 | `platform_managed_user_unavailable` | The managed user is banned or archived. |
-| 403 | `platform_route_not_allowed` | The route is closed to keys: login tickets, phone verification, login linking, push registration, purchases and subscriptions, and computer settings. |
+| 403 | `platform_route_not_allowed` | The route is closed to keys. See [What a managed user cannot do](#what-a-managed-user-cannot-do). |
 | 404 | `platform_managed_user_not_found` | The ID is not a managed user of this partner. |
 
-### Session routes
+A request with the two headers acts as that managed user, exactly like a
+user's own token. Pine issues no token per user. The same `id` is the user ID
+in `/v2` paths (such as `/v2/users/{id}/...`), in responses and in Socket.IO
+envelopes. `external_id` is used only to create and look up managed users.
 
-These routes take the two headers above.
-
-| Request | What it does | SDK |
-|---|---|---|
-| `GET /v2/auth/me` | Returns `{"user_id": "<id>"}`. | `auth.me()` |
-| `POST /v2/sessions` | Creates a session. | `sessions.create()` |
-| `GET /v2/sessions` | Lists the user's sessions. | `sessions.list()` |
-| `GET /v2/sessions/{id}` | Returns one session. | `sessions.get()` |
-| `GET /v2/sessions/{id}/config` | Returns session config with the effective `ai_disclosure` value. | `sessions.get_config()` |
-| `PUT /v2/sessions/{id}/config` | Updates supplied session settings. See "Caller ID" and "AI disclosure". | `sessions.update_config()` |
-| `POST /v2/sessions/{id}/messages` | Sends a message. Body: `{"content": "...", "client_now_date": "..."}`; `client_now_date` is optional, see "The user's time". | `sessions.send_message()` |
-| `GET /v2/sessions/{id}/messages` | Reads the stored messages, newest first. | `sessions.history()` |
-| `POST /v2/sessions/{id}/start` | Starts a prepared or paused task, or continues a stopped session. See "Stop and continue". | `sessions.start_task()` |
-| `POST /v2/sessions/{id}/stop` | Stops the agent. See "Stop and continue". | `sessions.stop_task()` |
-| `GET /v2/sessions/{id}/outcomes` | Lists the session's outcomes. | `sessions.outcomes()` |
-
-Routes that make the agent work can also return these errors:
-
-| Status | Code | Cause |
-|---|---|---|
-| 402 | `platform_spend_limit_reached` | The partner's credit limit is reached. |
-| 409 | `platform_session_limit_reached` | Start: the partner's running-task limit is reached. |
-| 409 | `platform_session_state_conflict` | Message: the session is finished or cancelled. |
-
-Stop and start can also return:
-
-| Status | Code | Cause |
-|---|---|---|
-| 400 | `session_state_not_allowed` | Stop: the session is finished or cancelled. |
-| 400 | `session_not_in_ready_state` | Start: there is nothing to start or continue. |
-| 429 | `too_many_requests` | Stop or start: the session is busy with another change. Send the request again. |
-
-`GET /v2/sessions/{id}/messages` takes two optional query values: `limit`
-(1-100, default 30) and `before_message_id`. Each message has `message_id`,
-`type`, `version`, `data` (a JSON string) and `created_at`. To read older
-messages, send the returned `next_message_id` as `before_message_id`. An empty
-`next_message_id` means there are no older messages.
-A reply appears in this list only after the agent finishes it. This can take
-a minute or more. Socket.IO shows the reply at once. If the `state` changed
-but the reply is missing, read again later.
+Every request checks the key, the partner and the managed user, so a
+suspension or a revoked key takes effect at the next request.
 
 Other `/v2` routes accept the key and header in the same way. This page does
 not describe them.
 
-### Caller ID
+### What a managed user cannot do
+
+These routes are closed to keys. They return 403 `platform_route_not_allowed`
+before any other check:
+
+- Login tickets: `POST /v2/auth/desktop/ticket` and `POST /v2/auth/tickets`.
+- Phone verification: `POST /v2/auth/phone/request`,
+  `POST /v2/auth/phone/verify` and `POST /v2/users/{id}/verify-phone`. Set the
+  phone with [create](#create-a-managed-user) or
+  [update](#update-a-managed-user) instead.
+- Login linking: `POST /v2/auth/microsoft/link-request`,
+  `POST /v2/auth/microsoft/link-verify` and `POST /v2/auth/apple/bind`.
+- Push registration: `POST /v2/users/{id}/device-token`, `voip-token`,
+  `apns-token`, `start-token` and `activity-token`.
+- Purchases and subscriptions: `/v2/payments`, `/v2/subscriptions`,
+  `/v2/commerce`, and buying or claiming credits under `/v2/credits`.
+- Computer settings and saved website logins:
+  `/v2/users/{id}/computer-settings` and
+  `/v2/projects/{projectId}/computer-settings`, with everything under them. A
+  managed user has no computer.
+- Signup onboarding: `POST /v2/users/{id}/onboarding/analysis` and
+  `POST /v2/users/{id}/onboarding/tasks`. A managed user has no signup.
+
+### Session settings
+
+A managed user can read and set these settings; other users, except Pine
+test accounts, get 403. Set them before you send the first message, so that
+this message already uses them.
+
+| Request | What it does | SDK |
+|---|---|---|
+| `GET /v2/sessions/{id}/config` | Returns session config with the effective `ai_disclosure` value. | `sessions.get_config()` |
+| `PUT /v2/sessions/{id}/config` | Updates supplied session settings. See "Caller ID" and "AI disclosure". | `sessions.update_config()` |
+
+#### Caller ID
 
 When the agent calls a third party, such as a business, the call shows a
 caller ID. `caller_id` is a session setting that selects it:
@@ -209,9 +379,11 @@ caller ID. `caller_id` is a session setting that selects it:
 - 503 `session_config_push_failed` means that the value is saved, but delivery to
   the running agent was not confirmed. Send the same request again. A 500 normally
   means the change was not saved; if unsure, GET the settings or resend the same
-  PUT.
+  PUT. After a timeout, a dropped connection or a 502/504 the change may or may
+  not be saved: GET the settings or send the same PUT again; sending it again is
+  safe.
 
-### AI disclosure
+#### AI disclosure
 
 The config API also accepts `ai_disclosure`, which controls whether the
 assistant says it is an AI on a call:
@@ -235,69 +407,52 @@ and the request returns 400 `invalid_request`.
 This field requires a server with session disclosure support. An older server
 may silently accept it for test accounts without applying it.
 
-### The user's time
+### Limits and production
 
-The agent must know the user's time zone to understand words such as
-"tomorrow at 9 am". Send the user's current local time, with its UTC offset,
-as `client_now_date` with each message. The Pine app does the same.
+Routes that make the agent work can also return these errors:
 
-- The value is an RFC 3339 time with an offset, for example
-  `2026-10-21T09:00:00-04:00`. Pine uses only the offset.
-- A value without an offset is ignored.
-- If a session never got `client_now_date`, the agent uses UTC. After one
-  message with it, the agent keeps that offset until a message brings a new
-  one.
-- On Socket.IO, put the same field in the `session:message` data.
+| Status | Code | Cause |
+|---|---|---|
+| 402 | `platform_spend_limit_reached` | The partner's credit limit is reached. |
+| 409 | `platform_session_limit_reached` | Start: the partner's running-task limit is reached. |
+| 409 | `platform_session_state_conflict` | Message: the session is finished or cancelled. |
 
-### How a task runs
+- `platform_session_limit_reached` also applies when a task that is ready
+  starts on its own; the session keeps its state. Only sessions in
+  `task_processing` count, and creating a session takes no slot. A task ends
+  when it produces its result, which frees its slot; continue in a new
+  session.
+- A running task whose partner runs out of its limit is paused.
+  `POST /v2/sessions/{id}/start` resumes it once the limit allows.
 
-1. Create a session and send the user's request as a message.
-2. The agent talks with the user to get the information that it needs.
-3. The agent prepares the task. The task then starts on its own, as it does for
-   a normal Pine user.
-4. The agent does the task. It can ask the user more questions.
-5. The task ends.
+**Request quota.** Each partner may make 3000 requests per minute, shared by
+all of its keys: Platform API requests other than the reporting reads,
+`/v2` requests acting for managed users, Socket.IO handshakes and Socket.IO
+events. It is counted in fixed one-minute windows, so a burst across a window
+boundary can approach twice the quota within 60 seconds. A Socket.IO event past
+the quota is dropped without an acknowledgement, and the connection stays
+open. The reporting reads have their own limit; see [Rate limit](#rate-limit).
 
-The session's `state` shows where the task is:
+**Per-IP limit.** A separate limit of 30000 requests per minute per client IP
+applies before the key is checked, on every use of a key. It protects the
+service and is not a quota.
 
-| `state` | Meaning |
-|---|---|
-| `init` | The session is new. |
-| `chat` | The agent talks with the user. |
-| `task_ready` | The task is prepared. It usually starts on its own. If the running-task limit is reached, it stays here: call `start` later. |
-| `task_processing` | The task runs. |
-| `task_paused` | The task is paused because you stopped it, or because a limit is reached. Call `start` to continue (after the limit allows it). |
-| `task_finished` | The task is done. Read the result with `outcomes`. |
-| `task_cancelled` | The task was cancelled. |
+**429.** Both limits return 429 `too_many_requests` without `Retry-After`.
+Retry with exponential backoff and jitter. Creating a managed user is
+idempotent per `external_id`, so a retry never creates a duplicate.
+`X-RateLimit-*` response headers are not part of this API and may change or
+disappear.
 
-### Stop and continue
+**Socket.IO connections.** A partner has at most 1000 concurrent Socket.IO
+connections; a handshake past that is closed. A connection is also closed at
+once when access is suspended, the key is revoked, or the managed user is
+banned or archived.
 
-`POST /v2/sessions/{id}/stop` stops the agent:
+**Following a task.** Hold a Socket.IO connection to get each event as it
+happens. Without one, poll the session's `state`, its messages and its
+outcomes over HTTP; see [Where the result is](#where-the-result-is).
 
-| `state` when you stop | What happens |
-|---|---|
-| `chat` | The agent starts no new action, and the task does not start on its own. A reply or action already in progress finishes. The `state` stays `chat`. |
-| `task_ready` | The task does not start on its own. |
-| `task_processing` | The task pauses (`task_paused`). The agent starts no new action. A phone call that is not dialed yet is not dialed, and a call in progress is hung up. |
-| `init`, `task_paused`, or already stopped | Nothing changes. The answer is 200. |
-
-To continue, call `POST /v2/sessions/{id}/start`. A message sent while the
-session is stopped is saved but does not continue it. You can send the user's
-message before or after `start`; before is better, because the agent then reads
-the message before it goes on. If you start first, the agent may continue the
-stopped step (for example, place the call) before the message arrives.
-
-### Talk with the agent
-
-We recommend Socket.IO ([docs/socketio.md](socketio.md)) to talk with the
-agent. You get its replies, its questions and each change of `state` as they
-happen.
-
-Over HTTP only, send messages with `POST /v2/sessions/{id}/messages`. Read the
-replies and the `state` with `GET /v2/sessions/{id}/messages` and
-`GET /v2/sessions/{id}`.
-
-## Quotas, balance and usage
+### Quotas, balance and usage
 
 These `GET` routes report your limits, what you owe, and the credits your
 managed users used. Send only `Authorization: Bearer <key>`, as for
@@ -312,7 +467,7 @@ managed users used. Send only `Authorization: Bearer <key>`, as for
 | `GET /platform/v1/usage/sessions` | The credits used per session in a range. | `platform.usage.list_sessions()` |
 | `GET /platform/v1/usage/sessions/{session_id}/charges` | One session's charges, oldest first. | `platform.usage.list_session_charges()` |
 
-### Credits and times
+#### Credits and times
 
 Every credit amount is a decimal string with exactly two fractional digits,
 such as `"1250.50"`; zero is `"0.00"`. Parse it as a decimal, never as a
@@ -322,7 +477,7 @@ Each piece of a managed user's work that costs credits is recorded once as a
 *charge*, with the time it was recorded, `charged_at`. These routes are the
 record of credit use: not the credits a task summary or a tool status shows.
 
-### Time ranges and pages
+#### Time ranges and pages
 
 | Query | Rule |
 |---|---|
@@ -339,7 +494,7 @@ with `cursor` set to it and the same range (and `external_id`); `limit` may
 change. `null` means the last page. The cursor is opaque and valid only with
 the arguments it was returned for.
 
-### Quotas
+#### Quotas
 
 `GET /platform/v1/quotas` returns, in one snapshot:
 
@@ -367,7 +522,7 @@ A `limit` of 0 allows nothing. `used` can exceed `limit`: lowering a limit
 removes nothing, and work already running is paused only after the charge
 that reaches the monthly limit.
 
-### Balance
+#### Balance
 
 `GET /platform/v1/billing/balance` returns what you owe, in one snapshot:
 `{"credits_used", "credits_granted", "credits_paid", "credits_outstanding"}`.
@@ -379,7 +534,7 @@ The balance carries forward: there are no billing periods or invoices.
 - `credits_outstanding`: `credits_used - credits_granted - credits_paid`,
   negative while you hold a credit balance. Read it as returned.
 
-### Balance transactions
+#### Balance transactions
 
 `GET /platform/v1/billing/balance-transactions` takes an optional range,
 `cursor` and `limit`. A range selects transactions by `created_at`. The
@@ -399,7 +554,7 @@ first. Each transaction has every member; the ones its type does not use are
 
 Transactions never change. An error is cancelled by a `reversal`.
 
-### Usage
+#### Usage
 
 `GET /platform/v1/usage` needs a range. It returns
 `{"starting_at", "ending_before", "credits_used"}`: the credits of the charges
@@ -408,7 +563,7 @@ calendar month it equals that month's `monthly_credits.used`, except for the
 charges of managed users that Pine has permanently deleted, which stay only in
 the monthly figure.
 
-### Usage per session
+#### Usage per session
 
 `GET /platform/v1/usage/sessions` needs a range and takes optional
 `external_id`, `cursor` and `limit`. The response `data` is
@@ -427,7 +582,7 @@ A row covers only the charges inside the range, and the rows sum to
 `external_id`, only that managed user's sessions are listed; an `external_id`
 that is not one of yours returns an empty list.
 
-### Charges of a session
+#### Charges of a session
 
 `GET /platform/v1/usage/sessions/{session_id}/charges` takes an optional
 range, `cursor` and `limit`. The response `data` is
@@ -443,14 +598,14 @@ range, `cursor` and `limit`. The response `data` is
 The charges in a range sum to the session's row in `/usage/sessions` for that
 range. A session with charges, but none in the range, returns an empty list.
 
-### Freshness
+#### Freshness
 
 A charge is normally readable within seconds of its `charged_at`. A range
 that ends more than 10 minutes in the past normally returns the same result on
 every read. Charges of managed users that Pine has permanently deleted leave
 the usage routes but stay in `monthly_credits.used` and the balance.
 
-### Rate limit
+#### Rate limit
 
 These six routes share a limit of 120 requests per minute per partner,
 across all its keys, counted in fixed one-minute windows. They do not count
@@ -458,7 +613,7 @@ against the limit of your other requests. Past it, they return 429
 `too_many_requests` without `Retry-After`: retry with exponential backoff and
 jitter.
 
-### Errors
+#### Errors
 
 | Status | Code | Cause |
 |---|---|---|

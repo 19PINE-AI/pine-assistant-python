@@ -1,25 +1,31 @@
-# Socket.IO for managed users (reference only)
+# Socket.IO
 
-> **Caution:** this page is a reference, not a supported contract.
+This page is a guide to Socket.IO for everyone: a Pine user who signs in with
+email, and a partner acting for one of its managed users. The contract is the
+[client AsyncAPI](https://www.19pine.ai/api/docs/client.asyncapi.json); this
+page is not a contract.
 
 This page covers only part of the Socket.IO protocol. While you use Socket.IO,
-the server can also send events that this page does not describe. For the public connection and event contract, see the
-[client AsyncAPI](https://www.19pine.ai/api/docs/client.asyncapi.json).
-The managed-user authentication guidance below still applies to partners.
+the server can also send events that this page does not describe.
 
 ## Connect
 
 - URL: `wss://www.19pine.ai`, path `/api/v2/socket.io/`, WebSocket transport.
-- Handshake `auth`: `{"token": "<key>", "managed_user_id": "<id>"}`.
-  `managed_user_id` is the managed user's `id` and must be a JSON string.
+- Handshake `auth`:
+  - A Pine user: `{"token": "<access_token>"}`, the token from
+    [Sign in](http-api.md#sign-in), without the `Bearer` prefix.
+  - A partner: `{"token": "<key>", "managed_user_id": "<id>"}`.
+    `managed_user_id` is the managed user's `id` and must be a JSON string.
 - When the connection is ready, the server sends `ready`. Send nothing before
   it.
 - If the server refuses the handshake, it closes the connection. It sends no
   `connect_error` and no error code, and it never sends `ready`.
 
-The server checks the key and the user again while the connection is open. It
-closes the connection if the partner is suspended, the key is revoked, or
-the user is banned or archived.
+For a partner, the server checks the key and the user again while the
+connection is open. It closes the connection if the partner is suspended, the
+key is revoked, or the user is banned or archived. A partner's connections
+and events count against its limits; see
+[Limits and production](http-api.md#limits-and-production).
 
 ## Envelope
 
@@ -38,8 +44,9 @@ Every event that the client sends is one envelope:
 }
 ```
 
-`metadata.source.user_id` must be the managed user's `id`. Otherwise the server
-replies with `session:error` and does not process the event.
+`metadata.source.user_id` must be the user ID of the signed-in user, or the
+managed user's `id`. Otherwise the server replies with `session:error` and does
+not process the event.
 
 ## Events
 
@@ -55,7 +62,7 @@ replies with `session:error` and does not process the event.
 | `session:form_to_user` | client → server | `{"content": {...}}` | Reply to a form. Set `payload.message_id` and `metadata.request_id` to the values of the form. |
 
 The server also sends other events, such as agent text and session state. See
-"The supported surface" in the [README](../README.md).
+[The supported surface](sdk-api.md#the-supported-surface).
 
 ## Handle a disconnect
 
