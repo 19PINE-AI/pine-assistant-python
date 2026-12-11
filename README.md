@@ -59,6 +59,20 @@ async with client:
         print(event.type, event.data)
 ```
 
+## Quick Start (Sync REST)
+
+`PineAI` is a synchronous REST client. It returns values directly for auth and
+session resources; use `AsyncPineAI` for Socket.IO and streaming.
+
+```python
+from pine_assistant import PineAI
+
+with PineAI(access_token="...") as client:
+    print(client.auth.me().user_id)
+    for session in client.sessions.list(limit=20).sessions:
+        print(session.id, session.title)
+```
+
 ## Quick Start (CLI)
 
 ```bash
