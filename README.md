@@ -220,12 +220,7 @@ Like every SDK error, it never reproduces the upstream body, the key, the
 ### Reporting: quotas, balance and usage
 
 The partner client also reads its own limits (`platform.quotas`), what it owes
-(`platform.billing`) and the credits its managed users used
-(`platform.usage`, from Pine's record of charges). Credit amounts are decimal
-strings such as `"1250.50"`; use `decimal.Decimal`. Ranges are timezone-aware
-`datetime` values, `[starting_at, ending_before)`, at most 93 days. Lists
-return one page with `next_cursor`, which is `None` on the last page. These
-reads have their own limit of 120 requests per minute.
+(`platform.billing`) and the credits its managed users used (`platform.usage`).
 
 ```python
 from datetime import datetime, timezone
@@ -242,8 +237,11 @@ for row in page.sessions:
     print(row.managed_user.external_id, row.session_id, Decimal(row.credits_used))
 ```
 
-The methods, models and errors are listed in
+The methods and models are listed in
 [docs/sdk-api.md](https://github.com/19PINE-AI/pine-assistant-python/blob/main/docs/sdk-api.md#quotas-balance-and-usage).
+What each figure means, the range and page rules, the rate limit and the
+errors are in
+[docs/http-api.md](https://github.com/19PINE-AI/pine-assistant-python/blob/main/docs/http-api.md#quotas-balance-and-usage).
 
 ## Quick Start (Sync REST)
 
