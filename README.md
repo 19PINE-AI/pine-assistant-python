@@ -15,20 +15,15 @@ SDK in two ways:
 - **Partner use.** A *partner* is a business that builds on Pine through the
   Platform API. It holds a Platform API key and acts for its own end users,
   each a *managed user*. Everything for personal use applies to a managed
-  user too; a partner adds a few steps. See
-  [Platform API for partners](#platform-api-for-partners).
+  user too, except signing in (a partner uses its key), the CLI, and the
+  routes in [What a managed user cannot do](https://github.com/19PINE-AI/pine-assistant-python/blob/main/docs/http-api.md#what-a-managed-user-cannot-do).
+  See [Platform API for partners](#platform-api-for-partners).
 
 ## Install
 
 ```bash
 pip install pine-assistant          # SDK only
 pip install pine-assistant[cli]     # SDK + CLI
-```
-
-The Platform API needs the current pre-release:
-
-```bash
-pip install --pre pine-assistant
 ```
 
 ## Where to go
@@ -76,13 +71,21 @@ pine task start <session-id>             # Start task
 
 ## Platform API for partners
 
-A partner holds a secret key, `pine_sk_live_...`. To get a key, contact
-support@19pine.ai. Keep it on your servers; see
+Platform API support starts in the 0.5.0 pre-releases:
+
+```bash
+pip install --pre pine-assistant
+```
+
+Methods listed under Unreleased in the
+[CHANGELOG](https://github.com/19PINE-AI/pine-assistant-python/blob/main/CHANGELOG.md) need the next release.
+
+A partner holds a secret key. To get one, see
 [Get a key](https://github.com/19PINE-AI/pine-assistant-python/blob/main/docs/http-api.md#get-a-key).
 
 Create each end user once as a managed user, named by your own `external_id`,
 and store the returned `id`, its Pine user ID. Then pass the key and that `id`
-to act for the user: everything else works as for personal use.
+to act for the user.
 
 ```python
 import os
@@ -98,9 +101,12 @@ async with AsyncPineAI(api_key=api_key) as partner_client:
 # Save user.id with your own user record.
 
 async with AsyncPineAI(api_key=api_key, user_id=user.id) as client:
-    session = await client.sessions.create()
     await client.connect()
+
+    session = await client.sessions.create()
     await client.join_session(session["id"])
+    await client.rebuild(session["id"])          # load the session's messages
+
     message = "Call my dentist to move Tuesday's appointment"
     async for event in client.chat(session["id"], message):
         print(event.type, event.data)

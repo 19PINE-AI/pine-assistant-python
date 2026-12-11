@@ -1,9 +1,10 @@
 # HTTP API
 
-This page describes the raw HTTP API of Pine. Part 1 applies to everyone: a
-Pine user who signs in with email, and a partner acting for one of its managed
-users. [Platform API (partners)](#platform-api-partners) adds what only a
-partner uses. For the Python SDK, see [docs/sdk-api.md](sdk-api.md).
+This page describes the raw HTTP API of Pine. The sections before
+[Platform API (partners)](#platform-api-partners) apply to everyone: a Pine
+user who signs in with email, and a partner acting for one of its managed
+users. That last part adds what only a partner uses. For the Python SDK, see
+[docs/sdk-api.md](sdk-api.md); for Socket.IO, see [docs/socketio.md](socketio.md).
 
 ## Response format
 
@@ -41,10 +42,10 @@ headers from [Act for a managed user](#act-for-a-managed-user).
 | `POST /v2/sessions` | Creates a session. | `sessions.create()` |
 | `GET /v2/sessions` | Lists the user's sessions. | `sessions.list()` |
 | `GET /v2/sessions/{id}` | Returns one session. | `sessions.get()` |
-| `POST /v2/sessions/{id}/messages` | Sends a message. Body: `{"content": "...", "client_now_date": "..."}`; `client_now_date` is optional, see "The user's time". | `sessions.send_message()` |
+| `POST /v2/sessions/{id}/messages` | Sends a message. Body: `{"content": "...", "client_now_date": "..."}`; `client_now_date` is optional, see [The user's time](#the-users-time). | `sessions.send_message()` |
 | `GET /v2/sessions/{id}/messages` | Reads the stored messages, newest first. | `sessions.history()` |
-| `POST /v2/sessions/{id}/start` | Starts a prepared or paused task, or continues a stopped session. See "Stop and continue". | `sessions.start_task()` |
-| `POST /v2/sessions/{id}/stop` | Stops the agent. See "Stop and continue". | `sessions.stop_task()` |
+| `POST /v2/sessions/{id}/start` | Starts a prepared or paused task, or continues a stopped session. See [Stop and continue](#stop-and-continue). | `sessions.start_task()` |
+| `POST /v2/sessions/{id}/stop` | Stops the agent. See [Stop and continue](#stop-and-continue). | `sessions.stop_task()` |
 | `POST /v2/sessions/{id}/close` | Closes the session as finished by the user. This is not a completion. Only a session whose `can_close_session` is `true` can be closed. | `sessions.end_task()` |
 | `GET /v2/sessions/{id}/outcomes` | Lists the session's outcomes. | `sessions.outcomes()` |
 
@@ -75,8 +76,7 @@ but the reply is missing, read again later.
 
 1. Create a session and send the user's request as a message.
 2. The agent talks with the user to get the information that it needs.
-3. The agent prepares the task. The task then starts on its own, as it does for
-   a normal Pine user.
+3. The agent prepares the task. The task then starts on its own.
 4. The agent does the task. It can ask the user more questions.
 5. The task ends.
 
@@ -86,11 +86,12 @@ The session's `state` shows where the task is:
 |---|---|
 | `init` | The session is new. |
 | `chat` | The agent talks with the user. |
-| `task_ready` | The task is prepared. It usually starts on its own. If the running-task limit is reached, it stays here: call `start` later. |
+| `task_ready` | The task is prepared. It usually starts on its own. For a managed user, if the partner's running-task limit is reached, it stays here: call `start` later. |
 | `task_processing` | The task runs. |
-| `task_paused` | The task is paused because you stopped it, or because a limit is reached. Call `start` to continue (after the limit allows it). |
+| `task_paused` | The task is paused because you stopped it, or, for a managed user, because a limit of the partner is reached. Call `start` to continue (after the limit allows it). |
 | `task_finished` | The task is done. Read the result as described in [Where the result is](#where-the-result-is). |
 | `task_cancelled` | The task was cancelled. |
+| `credits_exhausted` | The agent is suspended because the user's credits are used up. The session is shown in this state instead of the state it is stored in; `stop` acts on the stored state, usually `chat`. |
 
 ## Stop and continue
 
@@ -133,6 +134,19 @@ as `client_now_date` with each message. The Pine app does the same.
   one.
 - On Socket.IO, put the same field in the `session:message` data.
 
+## Before an account is used
+
+Two conditions have no remedy once a session is running:
+
+- **Metered billing.** The account must be billed against a credit balance. On
+  the alternative path a session halts at a payment step that a client of this
+  API cannot answer.
+- **Phone verification.** A Pine user account must verify its phone at
+  provisioning time. It has no in-session remedy and no in-session signal. A
+  managed user needs no verification: its phone is the one the partner gives.
+  Without a phone, the agent still places calls, from a number of the
+  platform's pool.
+
 ## Where the result is
 
 The session's `state` tells you that a task ended: `task_finished` or
@@ -141,9 +155,9 @@ does not mean that the task ended. Read the result from these places:
 
 | Where | What it is for |
 |---|---|
-| The `session:task_finished` message, live on Socket.IO or in the stored messages | The task's conclusion. `status` is, for example, `succeeded`, `failed`, `partially_succeeded` or `user_closed`. The optional `completion` carries the result as text in `result_title`, `result_description` and `outcome_narrative`. `completion.summary` holds figures; its `brief` is a short text. |
+| The `session:task_finished` message, live on Socket.IO or in the stored messages | The task's conclusion. See [The supported surface](socketio.md#the-supported-surface). |
 | `GET /v2/sessions/{id}/outcomes` | The session's stored outcomes (`session:outcome_updated` messages), newest first. They stay readable after the session is finished or closed. An empty list is not an error. |
-| `session:tool_status` messages | One operation each, such as a phone call. `summary.text` is the result of that operation. |
+| `session:tool_status` messages | One operation each, such as a phone call. See [The supported surface](socketio.md#the-supported-surface). |
 | The agent's text messages | The conversation with the user. Use `state`, not the last message, to know that a task ended. |
 
 The credits in a completion summary or a tool status are figures for display.
@@ -154,15 +168,19 @@ For a managed user, the record of credit use is
 
 A *partner* is a business that builds on Pine through the Platform API. Each
 end user of its product is a *managed user*, and the partner acts for it with
-its key. Everything in Part 1 applies to a managed user. The steps:
+its key. Everything before this part applies to a managed user too, except
+signing in (a partner uses its key) and the routes in
+[What a managed user cannot do](#what-a-managed-user-cannot-do). The steps:
 
 1. [Get a key](#get-a-key).
 2. [Create a managed user](#create-a-managed-user) for each end user, and store
    its `id`.
 3. [Act for the managed user](#act-for-a-managed-user) with the key and that
    `id`.
-4. Create a session and send the user's request. The task then starts on its
-   own; see [How a task runs](#how-a-task-runs).
+4. Create a session. If you need them, set `caller_id`, `ai_disclosure` and
+   `recording_disclosure` before the first message; see
+   [Session settings](#session-settings). Then send the user's request. The
+   task then starts on its own; see [How a task runs](#how-a-task-runs).
 5. Follow the task on Socket.IO or over HTTP; see
    [Talk with the agent](#talk-with-the-agent) and
    [Where the result is](#where-the-result-is).
@@ -210,7 +228,7 @@ request bodies are limited to 4 KiB.
 | `email` | no | email address; omit it or send `""` for a user without an email |
 | `name` | yes | 1-100 characters |
 | `phone` | no | E.164, for example `+14155550100`; a number you have verified |
-| `assistant` | no | `{"identity_id": "...", "name": "..."}`; see "Assistant identity" |
+| `assistant` | no | `{"identity_id": "...", "name": "..."}`; see [Assistant identity](#assistant-identity) |
 
 No value may be `null`: omit a field instead. Unknown fields return 400.
 
@@ -232,7 +250,8 @@ cannot do email tasks.
 `{"identity_id", "name"}`, or `null` when the user uses Pine's default assistant.
 
 Errors: 400 `invalid_request`, 401 `unauthorized`, 403
-`platform_access_suspended`, 409 `platform_managed_user_limit_reached`.
+`platform_access_suspended`, 409 `platform_managed_user_limit_reached`, 429
+`too_many_requests`.
 
 #### Get a managed user
 
@@ -241,6 +260,7 @@ Percent-encode `external_id` in the path (for example `|` is `%7C`).
 
 It returns the same managed user as create. A user that does not exist, or that
 belongs to another partner, returns 404 `platform_managed_user_not_found`.
+It can also return 429 `too_many_requests`.
 
 #### Update a managed user
 
@@ -254,15 +274,17 @@ value. `{}` changes nothing.
 | `email` | email address, or `""` to remove the email |
 | `name` | 1-100 characters |
 | `phone` | E.164, or `""` to remove the phone |
-| `assistant` | `{"identity_id": "...", "name": "..."}`; either member can be omitted; see "Assistant identity" |
+| `assistant` | `{"identity_id": "...", "name": "..."}`; either member can be omitted; see [Assistant identity](#assistant-identity) |
 
 The rules for `null` and unknown fields are the same as for create.
 `external_id` cannot change. The agent uses the new profile from the user's
 next message. A call in progress does not change. The response is the same as
 for get.
 
-Errors: 400 `invalid_request` (nothing is changed), 401 `unauthorized`, 403
-`platform_access_suspended`, 404 `platform_managed_user_not_found`.
+Errors: 400 `invalid_request` (nothing is changed; for example, the phone is
+not E.164, the identity is unknown or not active, or a name is sent for a user
+with no identity), 401 `unauthorized`, 403 `platform_access_suspended`, 404
+`platform_managed_user_not_found`, 429 `too_many_requests`.
 
 ### Assistant identity
 
@@ -316,7 +338,7 @@ Pine-Managed-User-Id: <id>
 | 404 | `platform_managed_user_not_found` | The ID is not a managed user of this partner. |
 
 A request with the two headers acts as that managed user, exactly like a
-user's own token. Pine issues no token per user. The same `id` is the user ID
+user's own token, except on the routes closed to keys. Pine issues no token per user. The same `id` is the user ID
 in `/v2` paths (such as `/v2/users/{id}/...`), in responses and in Socket.IO
 envelopes. `external_id` is used only to create and look up managed users.
 
@@ -358,7 +380,7 @@ this message already uses them.
 | Request | What it does | SDK |
 |---|---|---|
 | `GET /v2/sessions/{id}/config` | Returns session config with the effective `ai_disclosure` value. | `sessions.get_config()` |
-| `PUT /v2/sessions/{id}/config` | Updates supplied session settings. See "Caller ID" and "AI disclosure". | `sessions.update_config()` |
+| `PUT /v2/sessions/{id}/config` | Updates supplied session settings. See [Caller ID](#caller-id), [AI disclosure](#ai-disclosure) and [Recording disclosure](#recording-disclosure). | `sessions.update_config()` |
 
 #### Caller ID
 
@@ -406,6 +428,21 @@ and the request returns 400 `invalid_request`.
 
 This field requires a server with session disclosure support. An older server
 may silently accept it for test accounts without applying it.
+
+#### Recording disclosure
+
+The config API also accepts `recording_disclosure`, which sets whether the
+assistant announces on a call that it is recorded. It is an announcement, not
+a switch that turns recording on or off:
+
+| Value | Meaning |
+|---|---|
+| `"proactive"` | Announce the recording. |
+| `"disabled"` | Do not announce it. |
+
+It defaults to `"disabled"` for all users, and either value may be set.
+Omitted fields stay unchanged; `null` is invalid. A call already placed keeps
+the setting it had when it was created. The Python SDK does not set it yet.
 
 ### Limits and production
 

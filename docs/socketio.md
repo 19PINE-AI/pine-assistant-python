@@ -55,14 +55,101 @@ not process the event.
 | `session:join` | client → server | `{"since_revision": "<revision>"}` | Join a session. Do this before the other events. Use `"0"` if you have nothing stored. |
 | `session:leave` | client → server | `null` | Leave a session. |
 | `session:history` | both | request: `{"max_messages", "max_bytes", "order", "from_message_id"}` | Read stored messages. The reply has `messages` and `next_message_id`. |
-| `session:messages_since` | both | request: `{"since_revision", "limit"}` | Read the changes after a revision. See "Handle a disconnect". |
-| `session:message` | client → server | `{"content": "...", "attachments": [], "client_now_date": "2026-10-21T09:00:00-04:00"}` | Send a message. `client_now_date` is optional: the user's local time with its UTC offset. See "The user's time" in [docs/http-api.md](http-api.md#the-users-time). |
+| `session:messages_since` | both | request: `{"since_revision", "limit"}` | Read the changes after a revision. See [Handle a disconnect](#handle-a-disconnect). |
+| `session:message` | client → server | `{"content": "...", "attachments": [], "client_now_date": "2026-10-21T09:00:00-04:00"}` | Send a message. `client_now_date` is optional: the user's local time with its UTC offset. See [The user's time](http-api.md#the-users-time). |
 | `session:message_status` | server → client | `{"status", "message_id", "request_id"}` | Report the state of a message: `received`, `delivered` or a failure. |
 | `session:form_to_user` | server → client | `{"form": ...}` | The agent asks the user to fill in a form. |
 | `session:form_to_user` | client → server | `{"content": {...}}` | Reply to a form. Set `payload.message_id` and `metadata.request_id` to the values of the form. |
 
 The server also sends other events, such as agent text and session state. See
-[The supported surface](sdk-api.md#the-supported-surface).
+[The supported surface](#the-supported-surface).
+
+## The supported surface
+
+The supported surface is the part of the protocol whose event names,
+payloads, and semantics change compatibly or with notice. The Python SDK
+models these events.
+
+**Connection and session**
+
+| Event | What it is for |
+|---|---|
+| `ready` | Authentication succeeded and the connection is usable. Nothing is sent before it |
+| `session:join` | Enter a session and read its current state. Sent both ways under this name |
+| `session:history` | Read persisted messages. Also the only recovery mechanism in this scope |
+| `session:error` | The only channel for server-reported failures |
+
+**Conversation**
+
+| Event | What it is for |
+|---|---|
+| `session:message` | Your input. Sent to the server, and returned under the same name in history |
+| `session:text` | A complete agent message — the durable record |
+| `session:text_part` | Streaming increments of one message, assembled by `message_id` |
+| `session:rich_content` | A structured document, such as a search report. Its body is **not** repeated in `session:text`; ignore this event and the content is lost |
+| `session:llm_thinking` | Reasoning and tool-call trace. Search has no event of its own — it appears here as a `tool_call` step |
+
+**Session state**
+
+| Event | What it is for |
+|---|---|
+| `session:state` | Where the task stands in its lifecycle |
+| `session:message_status` | What became of a message you sent — the only way to tell a rejected or rate-limited one from one still being worked on |
+| `session:update_title` | The session title, as the agent revises it |
+| `session:restriction` | An account restriction. The only statement that a task will not complete |
+
+**Interaction**
+
+| Event | What it is for |
+|---|---|
+| `session:form_to_user` | Structured data collection — how a task asks for the account details it needs to act. Sent both ways under this name, and the most frequent interaction here |
+
+**Task and result**
+
+| Event | What it is for |
+|---|---|
+| `session:task_finished` | The result. `status` is, for example, `succeeded`, `failed`, `partially_succeeded` or `user_closed`, and `completion` is optional. `completion.result_title`, `result_description` and `outcome_narrative` carry the text; `completion.summary` is quantified, and `brief` is its only prose |
+| `session:tool_status` | The record of one asynchronous operation. An outbound call reports here: the number, the duration, the credits, and `summary.text`. It updates in place, reusing its `message_id`, so expect several with the same one |
+
+Payloads may gain fields at any time — tolerate fields you do not recognize.
+
+A `tool_call` step in `session:llm_thinking` describes the same operation as the
+matching `session:tool_status`. Do not show both.
+
+A turn commonly delivers `session:text_part` alone: the composer reopens once
+the agent has finished speaking, and the complete `session:text` is the durable
+record, read back from history. Assemble the parts by `message_id` rather than
+waiting for the complete message to arrive live.
+
+## What to respond to
+
+Pine works the way a person would: a message is acknowledged, then reasoned
+about, and only then answered. Acknowledgements and `session:llm_thinking`
+arrive before the real response — a form, a text answer, or a task ready to run.
+
+Respond only to what asks you something: `session:form_to_user`, a direct
+question, and the task lifecycle. Replying to an acknowledgement starts a loop
+in which each side answers the other's filler.
+
+## When a session cannot proceed
+
+`session:state` reports where the task stands, and several of its values say
+that nothing further will arrive until something changes outside the session:
+
+- `credits_exhausted` and `task_paused`: waiting on the account, not on the
+  agent.
+- `task_finished` and `task_cancelled`: the task is over.
+
+Two more events state a stop outright:
+
+- `session:restriction`: an account restriction — the task will not complete.
+- `session:error`: the only channel for server-reported failures.
+
+An expired session is read over REST, from the `is_stale` field on the session
+object — expiry is a property of the session, not one of its states. On finding
+one expired, create a new session and reference the old one in your first
+message, with `referenced_sessions: [{"session_id": "<old id>"}]` in the
+`session:message` data.
 
 ## Handle a disconnect
 

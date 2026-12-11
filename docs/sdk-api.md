@@ -1,13 +1,14 @@
 # Python SDK
 
-This page lists the API of the `pine_assistant` package. Part 1 applies to
-everyone: a Pine user who signs in with email, and a partner acting for one
-of its managed users. [Platform API (partners)](#platform-api-partners) adds
-what only a partner uses.
+This page lists the API of the `pine_assistant` package. The sections before
+[Platform API (partners)](#platform-api-partners) apply to everyone: a Pine
+user who signs in with email, and a partner acting for one of its managed
+users. That last part adds what only a partner uses.
 
 This page covers the Python layer: method signatures, what the SDK checks
-before a request, and examples. What a field, a state or an error means is in
-[docs/http-api.md](http-api.md).
+before a request, and examples. What a route, a state or an error means is in
+[docs/http-api.md](http-api.md); what an event means is in
+[docs/socketio.md](socketio.md).
 
 ## Clients and sign-in
 
@@ -18,9 +19,8 @@ the same arguments.
 
 | Arguments | Mode |
 |---|---|
-| `access_token=token, user_id=id` | Acts for the Pine user who signed in. See [Sign in](#sign-in). |
-| `api_key=key` | Partner client. See [Platform API (partners)](#platform-api-partners). |
-| `api_key=key, user_id=user.id` | Acts for that managed user. See [Act for a managed user](#act-for-a-managed-user). |
+| `access_token=token, user_id=id` | Acts for the Pine user who signed in. See [Sign in](#sign-in). REST calls need only `access_token`; `connect()` also needs `user_id`. |
+| `api_key=key`, with or without `user_id` | A partner. See [Partner client](#partner-client). |
 
 A client tracks one session. Concurrent sessions need one client each.
 
@@ -35,7 +35,7 @@ session resources; use `AsyncPineAI` for Socket.IO and streaming.
 ```python
 from pine_assistant import PineAI
 
-with PineAI(access_token="...") as client:
+with PineAI(access_token="...") as client:      # REST only: no user_id needed
     print(client.auth.me().user_id)
     for session in client.sessions.list(limit=20).sessions:
         print(session.id, session.title)
@@ -44,7 +44,7 @@ with PineAI(access_token="...") as client:
 ### Sign in
 
 A Pine user signs in with an emailed code. The steps are described in
-[docs/http-api.md](http-api.md#sign-in).
+[Sign in](http-api.md#sign-in).
 
 | Method | Returns |
 |---|---|
@@ -65,18 +65,6 @@ The CLI does the same with `pine auth login` and saves the token to
 A partner does not sign in: it uses its key. See
 [Platform API (partners)](#platform-api-partners).
 
-### Before an account is used
-
-Two conditions have no remedy once a session is running:
-
-- **Metered billing.** The account must be billed against a credit balance. On
-  the alternative path a session halts at a payment step the SDK cannot answer.
-- **Phone verification.** A Pine user account must verify its phone at
-  provisioning time. It has no in-session remedy and no in-session signal. A
-  managed user needs no verification: its phone is the one the partner gives.
-  Without a phone, the agent still places calls, from a number of the
-  platform's pool.
-
 ## Sessions over REST
 
 | Method | Returns |
@@ -93,8 +81,10 @@ Two conditions have no remedy once a session is running:
 | `sessions.outcomes(session_id, ...)` | `SessionOutcomesPage` |
 | `sessions.upload_attachment(file_path)` | `list` of attachments |
 
-The session settings, `sessions.get_config()` and `sessions.update_config()`,
-are in [Session settings](#session-settings).
+The routes behind these methods are listed in
+[Session routes](http-api.md#session-routes). The session settings,
+`sessions.get_config()` and `sessions.update_config()`, are in
+[Session settings](#session-settings).
 
 ```python
 async with AsyncPineAI(access_token="...") as client:
@@ -117,10 +107,11 @@ whether to retry, because the state may already have changed.
 
 Use `sessions.send_message()` when an application needs the REST write
 acknowledgement without joining Socket.IO. It returns a typed status: `received`
-means the message was persisted, `delivered` means it was handed to the Agent,
-and `delivery_failed` means that handoff failed. None means that a task has
-finished. A timeout or connection error leaves persistence unknown, so the SDK
-never retries a send; recover Socket history before deciding what to do next.
+means the message was persisted, `delivered` means it was handed to the agent,
+and `delivery_failed` means that handoff failed. None of these statuses means
+that a task has finished. A timeout or connection error leaves persistence
+unknown, so the SDK never retries a send; read the session's history before
+deciding what to do next.
 
 ```python
 status = await client.sessions.send_message(
@@ -141,20 +132,17 @@ not a pagination signal.
 ### How a task runs
 
 The agent talks with the user, prepares the task, and then starts it on its
-own, as it does for a normal Pine user. `sessions.get()` returns the session's
-`state`. The states are listed in [docs/http-api.md](http-api.md#how-a-task-runs).
+own. `sessions.get()` returns the session's `state`. The states are listed in
+[How a task runs](http-api.md#how-a-task-runs).
 Use `sessions.start_task()` only for a task that did not start on its own, that
 is paused, or that you stopped with `sessions.stop_task()`. See
 [Stop and continue](http-api.md#stop-and-continue).
 
 Without Socket.IO, send with `sessions.send_message()` and read the replies
-with `sessions.history()`. Each message has `message_id`, `type`, `version`,
-`data` (a JSON string) and `created_at`. To read older messages, pass
-`next_message_id` as `before_message_id`. When `next_message_id` is `None`,
-there are no older messages.
-A reply appears in this list only after the agent finishes it. This can take
-a minute or more. Socket.IO shows the reply at once. If the `state` changed
-but the reply is missing, read again later.
+with `sessions.history()`. To read older messages, pass `next_message_id` as
+`before_message_id`. When `next_message_id` is `None`, there are no older
+messages. What each message holds, and when a reply appears, is described in
+[Session routes](http-api.md#session-routes).
 
 ### Attachments
 
@@ -165,7 +153,11 @@ attachments = await client.sessions.upload_attachment("bill.pdf")
 ## Real time (`AsyncPineAI` only)
 
 We recommend these methods to talk with the agent. You get its replies, its
-questions and each change of `state` as they happen.
+questions and each change of `state` as they happen. What each event means is
+in [docs/socketio.md](socketio.md): see
+[The supported surface](socketio.md#the-supported-surface),
+[What to respond to](socketio.md#what-to-respond-to) and
+[When a session cannot proceed](socketio.md#when-a-session-cannot-proceed).
 
 | Method | What it does |
 |---|---|
@@ -178,62 +170,6 @@ questions and each change of `state` as they happen.
 | `submit_form_response(session_id, message_id, answers)` | Replies to an agent form. |
 | `leave_session(session_id)` | Leaves a session. |
 | `disconnect()` / `aclose()` | Closes Socket.IO / closes everything. |
-
-### The supported surface
-
-The SDK models the supported protocol scope: the events whose names,
-payloads, and semantics change compatibly or with notice.
-
-**Connection and session**
-
-| Event | What it is for |
-|---|---|
-| `ready` | Authentication succeeded and the connection is usable. Nothing is sent before it |
-| `session:join` | Enter a session and read its current state. Sent both ways under this name |
-| `session:history` | Read persisted messages. Also the only recovery mechanism in this scope |
-| `session:error` | The only channel for server-reported failures |
-
-**Conversation**
-
-| Event | What it is for |
-|---|---|
-| `session:message` | Your input. Sent to the server, and returned under the same name in history |
-| `session:text` | A complete agent message — the durable record |
-| `session:text_part` | Streaming increments of one message, assembled by `message_id` |
-| `session:rich_content` | A structured document, such as a search report. Its body is **not** repeated in `session:text`; ignore this event and the content is lost |
-| `session:llm_thinking` | Reasoning and tool-call trace. Search has no event of its own — it appears here as a `tool_call` step |
-
-**Session state**
-
-| Event | What it is for |
-|---|---|
-| `session:state` | Where the task stands in its lifecycle |
-| `session:message_status` | What became of a message you sent — the only way to tell a rejected or rate-limited one from one still being worked on |
-| `session:update_title` | The session title, as the agent revises it |
-| `session:restriction` | An account restriction. The only statement that a task will not complete |
-
-**Interaction**
-
-| Event | What it is for |
-|---|---|
-| `session:form_to_user` | Structured data collection — how a task asks for the account details it needs to act. Sent both ways under this name, and the most frequent interaction here |
-
-**Task and result**
-
-| Event | What it is for |
-|---|---|
-| `session:task_finished` | The result. `completion.result_title`, `result_description` and `outcome_narrative` carry the text; `completion.summary` is quantified, and `brief` is its only prose |
-| `session:tool_status` | The record of one asynchronous operation. An outbound call reports here: the number, the duration, the credits, and `summary.text`. It updates in place, reusing its `message_id`, so expect several with the same one |
-
-Payloads may gain fields at any time — tolerate fields you do not recognise.
-
-A `tool_call` step in `session:llm_thinking` describes the same operation as the
-matching `session:tool_status`. Do not show both.
-
-A turn commonly delivers `session:text_part` alone: the composer reopens once
-the agent has finished speaking, and the complete `session:text` is the durable
-record, read back from history. Assemble the parts by `message_id` rather than
-waiting for the complete message to arrive live.
 
 ### When a turn ends
 
@@ -284,16 +220,6 @@ fabricate an answer: the formats have no representation for refusal, and an
 empty submission is indistinguishable from empty answers, so the agent may act
 on it. Sending nothing is safe.
 
-### What to respond to
-
-Pine works the way a person would: a message is acknowledged, then reasoned
-about, and only then answered. Acknowledgements and `session:llm_thinking`
-arrive before the real response — a form, a text answer, or a task ready to run.
-
-Respond only to what asks you something: `session:form_to_user`, a direct
-question, and the task lifecycle. Replying to an acknowledgement starts a loop
-in which each side answers the other's filler.
-
 ### Continuing an existing session
 
 ```python
@@ -330,8 +256,9 @@ Filtering them is yours to do.
 
 ### When a session cannot proceed
 
-`session:state` reports where the task stands, and several of its values say
-that nothing further will arrive until something changes outside the session:
+What each state and event means is in
+[When a session cannot proceed](socketio.md#when-a-session-cannot-proceed).
+In Python:
 
 ```python
 from pine_assistant import S2CEvent
@@ -342,24 +269,17 @@ if event.type == S2CEvent.SESSION_STATE:
         ...   # waiting on the account, not on the agent
     if state in ("task_finished", "task_cancelled"):
         ...   # the task is over
-```
-
-Two more events state a stop outright:
-
-```python
 if event.type == S2CEvent.SESSION_RESTRICTION:
     ...   # an account restriction — the task will not complete
 if event.type == S2CEvent.SESSION_ERROR:
     ...   # the only channel for server-reported failures
 ```
 
-An expired session is read over REST, from the `is_stale` field on the session
-object — expiry is a property of the session, not one of its states. On finding
-one expired, create a new session and reference the old one in your first
-message:
+When `sessions.get()` returns `is_stale` set, continue the expired session in a new one:
 
 ```python
 new = await client.sessions.create()
+await client.join_session(new["id"])
 client.send_message(new["id"], "...", referenced_sessions=[{"session_id": old_id}])
 ```
 
@@ -436,79 +356,56 @@ from `auth.*`, and `SessionError` from `sessions.list`, `get`, `get_config`,
 methods, such as `create` and `start_task`, raise `PineAIError` itself.
 `connect()` raises `ConnectionError`.
 
-The codes are listed in [docs/http-api.md](http-api.md). Like every SDK error,
-an error never reproduces the upstream body, the key, the `external_id` or the
-user ID.
+The codes are listed with each route in [docs/http-api.md](http-api.md). Like
+every SDK error, an error never reproduces the upstream body, the key, the
+`external_id` or the user ID.
 
 ## Helpers
 
 | Name | Use |
 |---|---|
 | `validate_client_now_date(value)` | Checks that a `client_now_date` has a UTC offset. |
-| `validate_user_id(value)` | Checks the form of a managed user's `id`. |
-| `validate_external_id(value)` | Checks the form of an `external_id`. |
-| `API_KEY_PREFIXES` | The prefixes that a valid key starts with. |
-| `MANAGED_USER_HEADER` | `"Pine-Managed-User-Id"` |
 
 ## Platform API (partners)
 
 This part lists the SDK API that a partner uses to act for its managed users.
-Everything in Part 1 also works for a managed user. The partner flow, how to
-get a key, and what each route and error means, are in
-[docs/http-api.md](http-api.md#platform-api-partners).
+Everything before this part also works for a managed user, except signing in
+(a partner uses its key), the CLI, and the routes in
+[What a managed user cannot do](http-api.md#what-a-managed-user-cannot-do).
+The partner flow, how to get a key, what each route and error means, and the
+partner's limits are in
+[Platform API (partners)](http-api.md#platform-api-partners) and
+[Limits and production](http-api.md#limits-and-production).
 
 ### Partner client
 
 | Arguments | Mode |
 |---|---|
-| `api_key=key` | Partner client. It can call only `platform.*` and `settings.assistant_identities()`. Other calls raise `ValueError`. |
-| `api_key=key, user_id=user.id` | Acts for that managed user. |
+| `api_key=key` | Partner client. It can call only `platform.*` and `settings.assistant_identities()`. Other calls, such as `sessions.list()` or `connect()`, raise `ValueError` before any request is sent. |
+| `api_key=key, user_id=user.id` | Acts for that managed user. See [Act for a managed user](#act-for-a-managed-user). |
 | `api_key` with `access_token` | Not allowed: `ValueError`. |
+| No `api_key` | `platform.*` raises `ValueError`. |
 
 `user_id` must be a string such as `"123456789"`, never an `int`. A client
 with `api_key` keeps its key: `set_token()` and `auth.verify_code()` raise
-`ValueError`.
-
-```python
-async with AsyncPineAI(api_key=key) as partner_client:
-    user = await partner_client.platform.managed_users.create(
-        "usr_42", email="ada@example.com", name="Ada Lovelace",
-    )
-# Store user.id with your own user record.
-
-async with AsyncPineAI(api_key=key, user_id=user.id) as client:
-    ...
-```
-
-A client with `api_key` and no `user_id` can call only the Platform API and
-the assistant identity catalog. A
-user-scoped call from it, such as `sessions.list()` or `connect()`, raises
-`ValueError` before any request is sent. These also raise `ValueError`:
-`api_key` together with `access_token`, `platform.*` on a client without
-`api_key`, and `auth.verify_code()` or `set_token()` on a client with `api_key`.
-A key client keeps its key; use a separate client for a user token.
+`ValueError`. Use a separate client for a user token.
 
 ### Managed users
 
-All managed users of one partner use that partner's credits. A partner can
-limit the total credits that its managed users use.
-
 | Method | Returns |
 |---|---|
-| `platform.managed_users.create(external_id, *, email=None, name, phone=None, assistant=None)` | `ManagedUser`. Idempotent per `external_id`: a repeat returns the stored user unchanged. |
+| `platform.managed_users.create(external_id, *, email=None, name, phone=None, assistant=None)` | `ManagedUser`. |
 | `platform.managed_users.get(external_id)` | `ManagedUser` |
 | `platform.managed_users.update(external_id, *, email=None, name=None, phone=None, assistant=None)` | `ManagedUser` after the change. |
 | `settings.assistant_identities()` | `AssistantIdentityCatalog`: the identities to choose an assistant from. |
 
-The partner client also reads its limits, balance and credit usage; see
+What each field means, and the rules for create and update, are in
+[Managed users](http-api.md#managed-users). The partner client also reads its
+limits, balance and credit usage; see
 [Quotas, balance and usage](#quotas-balance-and-usage).
 
-Create the managed user once, and store its `id` in your own user table. The
-call is idempotent per `external_id`: a repeat returns the stored user
-unchanged, even if the profile you send differs. `phone` is optional, in E.164
-form, and must be a number you have verified. `get()` finds a user by
-`external_id` if you did not store the `id`. `update()` changes only the
-fields you give; `phone=""` removes the phone.
+Create the managed user once, and store its `id` in your own user table.
+`get()` finds a user by `external_id` if you did not store the `id`.
 
 ```python
 import os
@@ -534,41 +431,20 @@ and `created_at`. Pass `id` as `user_id`. `assistant` is a
 `ManagedUserAssistant` with `identity_id` and `name`, or `None` when the user
 uses Pine's default assistant. `email` is `""` when the user has no email.
 
-`email` is optional on `create()`. `update(email="")` removes the email. A
-managed user without an email cannot do email tasks. The rules for
-`external_id`, `email`, `name` and `phone`, and a caution about whose email
-and phone you may use, are in
-[Create a managed user](http-api.md#create-a-managed-user).
-
-#### Change a managed user
-
 `update()` changes only the arguments that you give. An argument that is
-`None` is not sent, and its stored value does not change.
-
-- `phone=""` removes the phone. Any other phone must be in E.164 form.
-- `external_id` cannot change.
-- With no arguments, `update()` changes nothing and returns the stored user.
-- The agent uses the new profile from the user's next message. A call in
-  progress does not change.
-
-```python
-user = await partner_client.platform.managed_users.update("usr_42", phone="+14155550123")
-user = await partner_client.platform.managed_users.update("usr_42", phone="")
-```
+`None` is not sent, and its stored value does not change. `phone=""` removes
+the phone, and `email=""` removes the email. With no arguments, `update()`
+changes nothing and returns the stored user.
 
 ### Assistant identity
 
-What the assistant is and what each form of `assistant` does is in
-[Assistant identity](http-api.md#assistant-identity).
+What the assistant is, the catalog, and what each form of `assistant` does
+are in [Assistant identity](http-api.md#assistant-identity).
 
-1. Read the catalog with `settings.assistant_identities()`. A partner
-   client reads it without a user. Use only an identity whose `status` is
-   `"active"`. To hear an identity, play its `greeting_audio_url`.
-2. Pass `assistant` to `create()` or `update()` as a `dict` with
-   `identity_id`, `name` or both.
-
-A `dict` with other keys or with values that are not strings raises
-`ValueError` before any request is sent.
+Read the catalog with `settings.assistant_identities()`; a partner client
+reads it without a user. Pass `assistant` to `create()` or `update()` as a
+`dict` with `identity_id`, `name` or both. A `dict` with other keys or with
+values that are not strings raises `ValueError` before any request is sent.
 
 ```python
 catalog = await partner_client.settings.assistant_identities()
@@ -585,55 +461,32 @@ as that user, pass it as `user_id` together with the key. Every user-scoped
 REST request then sends the key and a `Pine-Managed-User-Id` header. The
 Socket.IO handshake sends the key and `managed_user_id`, and every Socket.IO
 message carries the same ID. The SDK checks the form of `user_id` when you
-create the client. It accepts only a string, never an `int`.
+create the client. It accepts only a string, never an `int`. `PineAI` accepts
+the same `api_key` and `user_id` for synchronous REST.
 
 ```python
 async with AsyncPineAI(api_key=api_key, user_id=user.id) as client:
-    session = await client.sessions.create()
     await client.connect()
+    session = await client.sessions.create()
     await client.join_session(session["id"])
     message = "Call my dentist to move Tuesday's appointment"
     async for event in client.chat(session["id"], message):
         print(event.type, event.data)
 ```
 
-`PineAI` accepts the same `api_key` and `user_id` for synchronous REST.
+Errors are raised as described in [Errors](#errors). Their codes and causes
+are in [Act for a managed user](http-api.md#act-for-a-managed-user),
+[Managed users](http-api.md#managed-users) and
+[Limits and production](http-api.md#limits-and-production). In Python:
 
-Errors when acting for a managed user, each a `PineAIError` with `code` and
-`status_code` (catch `PineAIError`):
-
-- 400 `invalid_request`: the backend did not accept the managed-user ID.
-- 404 `platform_managed_user_not_found`: the ID is not one of your managed users.
-- 403 `platform_managed_user_unavailable`: the managed user is banned or
-  archived.
 - `client.auth.mint_ticket()` always fails with 403
   `platform_route_not_allowed`, raised as `AuthError`. Managed users cannot mint
   login tickets. Other routes closed to a partner key fail in the same way.
-
-Billing and admission can also reject sessions and chat for a managed user:
-402 `platform_spend_limit_reached`, 403 `platform_access_suspended`, 409
-`platform_session_state_conflict`, 409 `platform_session_limit_reached` from
-`sessions.start_task` when the running-task limit is reached.
-
-If the server refuses the Socket.IO handshake, it closes the connection and
-sends no error code. `connect()` then raises `ConnectionError` when
-`ready_timeout` (15 seconds by default) ends. Its `code` is always
-`connection_error`, so it does not tell you the cause. The message tells you to
-check `api_key` and `user_id`.
-
-`platform.*` failures raise `PlatformError` with a stable `code` and
-`status_code` (for example 401 for a bad key, 403 for a suspended partner, 404
-`platform_managed_user_not_found`, 409 `platform_managed_user_limit_reached`).
-
-`PlatformError` from `platform.managed_users.update()`:
-
-| Status | Code | Cause |
-|---|---|---|
-| 400 | `invalid_request` | A value is not valid. For example: the phone is not E.164, the identity is unknown or not active, or a name is sent for a user with no identity. Nothing is changed. |
-| 401 | `unauthorized` | The key is unknown or revoked. |
-| 403 | `platform_access_suspended` | Your access is suspended. |
-| 404 | `platform_managed_user_not_found` | No managed user of yours has this `external_id`. |
-| 429 | `too_many_requests` | Too many requests. |
+- If the server refuses the Socket.IO handshake, it closes the connection and
+  sends no error code. `connect()` then raises `ConnectionError` when
+  `ready_timeout` (15 seconds by default) ends. Its `code` is always
+  `connection_error`, so it does not tell you the cause. The message tells you
+  to check `api_key` and `user_id`.
 
 ### Session settings
 
@@ -642,8 +495,8 @@ check `api_key` and `user_id`.
 | `sessions.get_config(session_id)` | `SessionConfig` |
 | `sessions.update_config(session_id, *, caller_id=None, ai_disclosure=None)` | `SessionConfig` after the change |
 
-What `caller_id` and `ai_disclosure` do, who may use them and their defaults
-are in [Session settings](http-api.md#session-settings).
+What each setting does, who may use it, its defaults and the errors are in
+[Session settings](http-api.md#session-settings).
 
 - `caller_id` is `"user"` or `"platform"`. Any other value raises `ValueError`
   before any request is sent.
@@ -657,16 +510,8 @@ are in [Session settings](http-api.md#session-settings).
   `None` when an older server omits it. It is read as a plain string, so a
   mode added later by the server still parses. The SDK does not choose product
   defaults locally.
-- Both `AsyncPineAI` and `PineAI` support these settings.
-- When a change may not have been saved (see
-  [Caller ID](http-api.md#caller-id)), call `get_config()` or send the same
-  value again; sending it again is safe.
-
-`SessionError` from `sessions.get_config()` and `update_config()`: 400
-`invalid_request` when the server rejects a value (for example
-`ai_disclosure="disabled"` for a managed user), 403 `forbidden` when the user
-may not use the config API, 503 `session_config_push_failed` when the change is
-saved but not delivered, and 500 when it was normally not saved.
+- Both `AsyncPineAI` and `PineAI` support these settings. Errors are raised as
+  `SessionError`. When unsure whether a change was saved, call `get_config()`.
 
 ```python
 session = await client.sessions.create()
@@ -683,7 +528,7 @@ A partner client reads its own limits, what it owes, and the credits its
 managed users used. Each method sends one request and returns one figure or
 one page. What each figure means, the range and page rules, the rate limit
 and the errors are described in
-[docs/http-api.md](http-api.md#quotas-balance-and-usage).
+[Quotas, balance and usage](http-api.md#quotas-balance-and-usage).
 
 | Method | Returns |
 |---|---|
@@ -763,3 +608,12 @@ A failure raises `PlatformError` with the status and code listed in
 [docs/http-api.md](http-api.md#errors), including 429 `too_many_requests`;
 the SDK does not retry. A response that does not match the model raises
 `PlatformError` with code `invalid_response`.
+
+### Helpers for partners
+
+| Name | Use |
+|---|---|
+| `validate_user_id(value)` | Checks the form of a managed user's `id`. |
+| `validate_external_id(value)` | Checks the form of an `external_id`. |
+| `API_KEY_PREFIXES` | The prefixes that a valid key starts with. |
+| `MANAGED_USER_HEADER` | `"Pine-Managed-User-Id"` |
