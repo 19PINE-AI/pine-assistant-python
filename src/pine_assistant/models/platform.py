@@ -39,11 +39,9 @@ class ManagedUser(BaseModel):
         return SessionInfo.normalize_id(value)
 
 
-class CountQuota(BaseModel):
-    """A limit on a count and the current count, which can exceed it after the limit is lowered.
 
-    A ``limit`` of 0 allows none.
-    """
+class CountQuota(BaseModel):
+    """A count limit and the current count."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -52,13 +50,11 @@ class CountQuota(BaseModel):
 
 
 class MonthlyCreditsQuota(BaseModel):
-    """Credits used in the current UTC calendar month against the monthly credit limit.
+    """Credits used in the current UTC calendar month against the monthly limit.
 
-    ``used`` and ``limit`` are decimal strings with two fractional digits, such
-    as ``"1250.50"``; use :class:`decimal.Decimal` for arithmetic. ``used`` can
-    exceed ``limit``: work already running is paused only after the charge
-    that reaches it. ``period_start`` (inclusive) and ``period_end``
-    (exclusive) bound the month, as RFC 3339 times in UTC.
+    ``used`` and ``limit`` are decimal strings such as ``"1250.50"``; use
+    :class:`decimal.Decimal` for arithmetic. ``period_start`` and
+    ``period_end`` are RFC 3339 times in UTC.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -70,11 +66,7 @@ class MonthlyCreditsQuota(BaseModel):
 
 
 class Quotas(BaseModel):
-    """The partner's limits with their current use, read in one snapshot.
-
-    ``managed_users`` counts all managed users, banned and archived ones
-    included. ``running_sessions`` counts sessions executing a task.
-    """
+    """The partner's limits with their current use; docs/http-api.md says what each counts."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -84,14 +76,11 @@ class Quotas(BaseModel):
 
 
 class CreditBalance(BaseModel):
-    """What the partner owes, read in one snapshot; the balance carries forward with no billing periods.
+    """What the partner owes; docs/http-api.md says what each amount means.
 
-    Every amount is a decimal string with two fractional digits, such as
-    ``"1250.50"``; use :class:`decimal.Decimal` for arithmetic.
-    ``credits_used`` covers all months; ``credits_granted`` and
-    ``credits_paid`` are net of reversals. ``credits_outstanding`` is
-    ``credits_used - credits_granted - credits_paid`` and is negative while the
-    partner holds a credit balance; read it as returned.
+    Every amount is a decimal string such as ``"1250.50"``, and
+    ``credits_outstanding`` can be negative; use :class:`decimal.Decimal` for
+    arithmetic.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -103,12 +92,7 @@ class CreditBalance(BaseModel):
 
 
 class BalanceTransactionPayment(BaseModel):
-    """The payment behind a ``payment`` transaction.
-
-    ``amount`` is money, not credits: a decimal string in ``currency`` with its
-    minor-unit digits. ``reference`` is Pine's reference for the payment, or
-    ``None``. ``paid_at`` is when it was paid, an RFC 3339 time in UTC.
-    """
+    """The payment behind a ``payment`` transaction; ``amount`` is money in ``currency``, not credits."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -119,15 +103,11 @@ class BalanceTransactionPayment(BaseModel):
 
 
 class BalanceTransaction(BaseModel):
-    """One credit grant, payment or reversal; transactions never change once recorded.
+    """One credit grant, payment or reversal.
 
-    ``type`` is ``"credit_grant"``, ``"payment"`` or ``"reversal"``; more may be
-    added, so treat an unknown type by its ``credits``. ``credits`` is the
-    signed effect on the amount owed, a decimal string such as ``"-500.00"``:
-    negative for grants and payments. ``description`` is ``None`` for a payment,
-    ``payment`` is ``None`` for other types, and ``reversed_transaction_id``
-    names the transaction a reversal cancels. ``created_at`` is when Pine
-    recorded it, an RFC 3339 time in UTC.
+    ``credits`` is a signed decimal string such as ``"-500.00"``; use
+    :class:`decimal.Decimal` for arithmetic. ``created_at`` is an RFC 3339
+    time in UTC. Members a ``type`` does not use are ``None``.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -152,12 +132,11 @@ class BalanceTransactionsPage(BaseModel):
 
 
 class CreditUsage(BaseModel):
-    """The credits charged with ``charged_at`` in ``[starting_at, ending_before)``.
+    """The credits used in a range.
 
-    ``credits_used`` is a decimal string with two fractional digits, such as
-    ``"182340.50"``; use :class:`decimal.Decimal` for arithmetic.
-    ``starting_at`` and ``ending_before`` echo the requested range as RFC 3339
-    times in UTC.
+    ``credits_used`` is a decimal string such as ``"182340.50"``; use
+    :class:`decimal.Decimal` for arithmetic. ``starting_at`` and
+    ``ending_before`` are the requested range as RFC 3339 times in UTC.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -182,13 +161,11 @@ class ManagedUserReference(BaseModel):
 
 
 class SessionUsage(BaseModel):
-    """The credits one session was charged in the requested range.
+    """The credits one session used in a range.
 
-    ``session_id`` is ``None`` for a managed user's charges recorded without a
-    session. ``credits_used`` is a decimal string with two fractional digits;
-    use :class:`decimal.Decimal` for arithmetic. ``first_charged_at`` and
-    ``last_charged_at`` are the ``charged_at`` of the session's first and last
-    charge in the range, as RFC 3339 times in UTC.
+    ``session_id`` is ``None`` for charges recorded without a session.
+    ``credits_used`` is a decimal string; use :class:`decimal.Decimal` for
+    arithmetic. The times are RFC 3339 in UTC.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -201,7 +178,7 @@ class SessionUsage(BaseModel):
 
 
 class SessionUsagePage(BaseModel):
-    """One page of per-session usage, by ``session_id`` descending; ``next_cursor`` is ``None`` on the last page."""
+    """One page of per-session usage; ``next_cursor`` is ``None`` on the last page."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -209,16 +186,12 @@ class SessionUsagePage(BaseModel):
     next_cursor: str | None
 
 
-class Charge(BaseModel):
-    """The credits one piece of a managed user's work cost; a charge never changes once recorded.
+class SessionCharge(BaseModel):
+    """The credits one piece of a managed user's work cost; docs/http-api.md says what each member means.
 
-    ``id`` is opaque and stable: use it to de-duplicate charges read more than
-    once. ``credits`` is a decimal string with two fractional digits, greater
-    than zero; use :class:`decimal.Decimal` for arithmetic. ``group_id`` is the
-    conversation turn that was current when the charge was recorded, the
-    ``metadata.group_id`` of that turn's messages, or ``None``. ``charged_at``
-    is when the charge was recorded, an RFC 3339 time in UTC; ranges select
-    charges by it.
+    ``credits`` is a decimal string such as ``"12.00"``; use
+    :class:`decimal.Decimal` for arithmetic. ``charged_at`` is an RFC 3339
+    time in UTC.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -234,5 +207,5 @@ class SessionChargesPage(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    charges: list[Charge]
+    charges: list[SessionCharge]
     next_cursor: str | None

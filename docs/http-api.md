@@ -401,7 +401,9 @@ Transactions never change. An error is cancelled by a `reversal`.
 `GET /platform/v1/usage` needs a range. It returns
 `{"starting_at", "ending_before", "credits_used"}`: the credits of the charges
 with `charged_at` in the range, and the range in UTC. Over a whole UTC
-calendar month it equals that month's `monthly_credits.used`.
+calendar month it equals that month's `monthly_credits.used`, except for the
+charges of managed users that Pine has permanently deleted, which stay only in
+the monthly figure.
 
 ### Usage per session
 
@@ -457,8 +459,8 @@ jitter.
 | Status | Code | Cause |
 |---|---|---|
 | 400 | `invalid_request` | A query value is malformed; a required range is missing or only one end is sent; `ending_before` is not later than `starting_at`, or the range is longer than 93 days; `limit` is outside 1-100; or `cursor` is malformed or was returned for other arguments. |
-| 401 | `unauthorized` | The key is missing, unknown or revoked. |
+| 401 | `unauthorized` | The key is missing, malformed, unknown, revoked, or issued for another environment. |
 | 403 | `platform_access_suspended` | Your access is suspended. |
 | 404 | `platform_session_not_found` | Charges only: none of your managed users was charged in the session, including a session with no charge yet. |
-| 429 | `too_many_requests` | More than 120 of these requests in a minute. |
+| 429 | `too_many_requests` | More than 120 of these requests in a minute, or more than 30000 requests in a minute from one client IP (checked before the key, for every use of a key). |
 | 500 | `server_internal_error` | The server failed. |

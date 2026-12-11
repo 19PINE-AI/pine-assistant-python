@@ -387,8 +387,8 @@ sent. Use `decimal.Decimal` for credit arithmetic.
 | [`SessionUsagePage`](http-api.md#usage-per-session) | `sessions: list[SessionUsage]`, `next_cursor: str \| None` |
 | `SessionUsage` | `session_id: str \| None`, `managed_user: ManagedUserReference`, `credits_used: str`, `first_charged_at: str`, `last_charged_at: str` |
 | `ManagedUserReference` | `id: str`, `external_id: str` |
-| [`SessionChargesPage`](http-api.md#charges-of-a-session) | `charges: list[Charge]`, `next_cursor: str \| None` |
-| `Charge` | `id: str`, `credits: str`, `group_id: str \| None`, `charged_at: str` |
+| [`SessionChargesPage`](http-api.md#charges-of-a-session) | `charges: list[SessionCharge]`, `next_cursor: str \| None` |
+| `SessionCharge` | `id: str`, `credits: str`, `group_id: str \| None`, `charged_at: str` |
 
 ### Errors
 

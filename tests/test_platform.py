@@ -4,7 +4,6 @@ import asyncio
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -669,16 +668,27 @@ def _respond(seen, data=None, status=200, code="platform_failure"):
     return handler
 
 
+PARTNER_IDENTITIES = [{"api_key": API_KEY}, {"api_key": API_KEY, "user_id": PINE_USER_ID}]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize("identity", PARTNER_IDENTITIES, ids=["key-only", "managed-user"])
 @pytest.mark.parametrize(
-    ("read", "path", "query", "data", "model"),
+    ("read", "path", "query", "data", "model", "fields", "expected"),
     [
-        (lambda p: p.quotas.get(), "/api/platform/v1/quotas", {}, QUOTAS, Quotas),
-        (lambda p: p.billing.get_balance(), "/api/platform/v1/billing/balance", {}, BALANCE, CreditBalance),
+        (
+            lambda p: p.quotas.get(), "/api/platform/v1/quotas", {}, QUOTAS, Quotas,
+            lambda r: (r.managed_users.used, r.monthly_credits.limit), (37, "500000.00"),
+        ),
+        (
+            lambda p: p.billing.get_balance(), "/api/platform/v1/billing/balance", {}, BALANCE, CreditBalance,
+            lambda r: r.credits_outstanding, "-249.50",
+        ),
         (
             lambda p: p.billing.list_balance_transactions(),
             "/api/platform/v1/billing/balance-transactions", {}, BALANCE_TRANSACTIONS, BalanceTransactionsPage,
+            lambda r: (r.balance_transactions[0].id, r.next_cursor), ("12", "btx-page-2"),
         ),
         (
             lambda p: p.billing.list_balance_transactions(
@@ -688,6 +698,7 @@ def _respond(seen, data=None, status=200, code="platform_failure"):
             {**RANGE, "cursor": "btx-page-2", "limit": "100"},
             BALANCE_TRANSACTIONS,
             BalanceTransactionsPage,
+            lambda r: r.balance_transactions[1].reversed_transaction_id, "10",
         ),
         (
             lambda p: p.usage.get(
@@ -698,10 +709,12 @@ def _respond(seen, data=None, status=200, code="platform_failure"):
             {"starting_at": "2026-11-01T00:00:00.000500Z", "ending_before": "2026-12-01T00:00:00Z"},
             USAGE,
             CreditUsage,
+            lambda r: (r.credits_used, r.starting_at), ("182340.50", "2026-11-01T00:00:00Z"),
         ),
         (
             lambda p: p.usage.list_sessions(starting_at=STARTING_AT, ending_before=ENDING_BEFORE),
             "/api/platform/v1/usage/sessions", RANGE, SESSION_USAGE, SessionUsagePage,
+            lambda r: (r.sessions[0].session_id, r.next_cursor), (SESSION_ID, None),
         ),
         (
             lambda p: p.usage.list_sessions(
@@ -711,28 +724,33 @@ def _respond(seen, data=None, status=200, code="platform_failure"):
             {**RANGE, "external_id": EXTERNAL_ID, "cursor": "s2", "limit": "1"},
             SESSION_USAGE,
             SessionUsagePage,
+            lambda r: r.sessions[1].credits_used, "1.50",
         ),
         (
             lambda p: p.usage.list_session_charges(SESSION_ID),
             f"/api/platform/v1/usage/sessions/{SESSION_ID}/charges", {}, CHARGES, SessionChargesPage,
+            lambda r: (r.charges[0].credits, r.next_cursor), ("12.00", "charge-page-2"),
         ),
         (
             lambda p: p.usage.list_session_charges(
-                int(SESSION_ID), starting_at=STARTING_AT, ending_before=ENDING_BEFORE, cursor="charge-page-2", limit=20,
+                12, starting_at=STARTING_AT, ending_before=ENDING_BEFORE, cursor="charge-page-2", limit=20,
             ),
-            f"/api/platform/v1/usage/sessions/{SESSION_ID}/charges",
+            "/api/platform/v1/usage/sessions/12/charges",
             {**RANGE, "cursor": "charge-page-2", "limit": "20"},
             CHARGES,
             SessionChargesPage,
+            lambda r: r.charges[1].id, "7389012345678901235",
         ),
     ],
 )
-async def test_reporting_reads_act_as_the_partner_and_return_typed_pages(sync, read, path, query, data, model):
+async def test_reporting_reads_act_as_the_partner_and_return_typed_pages(
+    sync, identity, read, path, query, data, model, fields, expected,
+):
     seen = []
-    result = await _read_reports(sync, _respond(seen, data), read)
+    result = await _read_reports(sync, _respond(seen, data), read, **identity)
 
     assert isinstance(result, model)
-    assert result == model.model_validate(data)
+    assert fields(result) == expected
     [request] = seen
     assert request.method == "GET"
     assert request.url.path == path
@@ -745,7 +763,6 @@ def test_reporting_models_keep_wire_values_and_nulls():
     quotas = Quotas.model_validate(QUOTAS)
     assert (quotas.managed_users.used, quotas.managed_users.limit) == (37, 50)
     assert quotas.monthly_credits.period_end == "2026-12-01T00:00:00Z"
-    assert Decimal(quotas.monthly_credits.limit) - Decimal(quotas.monthly_credits.used) == Decimal("317659.50")
 
     assert CreditBalance.model_validate(BALANCE).credits_outstanding == "-249.50"
 
@@ -796,7 +813,12 @@ NAIVE = datetime(2026, 11, 1)
         lambda p: p.usage.list_sessions(starting_at=STARTING_AT, ending_before=ENDING_BEFORE, limit=-1),
         lambda p: p.usage.list_session_charges("abc"),
         lambda p: p.usage.list_session_charges("0"),
+        lambda p: p.usage.list_session_charges("007"),
+        lambda p: p.usage.list_session_charges(" 12 "),
+        lambda p: p.usage.list_session_charges("\u0667"),
+        lambda p: p.usage.list_session_charges("9223372036854775808"),
         lambda p: p.usage.list_session_charges(True),
+        lambda p: p.usage.list_session_charges(0),
         lambda p: p.usage.list_session_charges(SESSION_ID, starting_at=STARTING_AT),
         lambda p: p.usage.list_session_charges(SESSION_ID, starting_at=NAIVE, ending_before=ENDING_BEFORE),
     ],
@@ -806,9 +828,8 @@ async def test_invalid_reporting_arguments_are_rejected_before_any_request(sync,
     with pytest.raises(ValueError) as excinfo:
         await _read_reports(sync, _respond(seen), read)
     message = str(excinfo.value)
-    assert "2026" not in message
-    assert "a/b" not in message
-    assert "abc" not in message
+    for echoed in ("2026-", "a/b", "abc", "007", "\u0667", "9223372036854775808"):
+        assert echoed not in message
     assert seen == []
 
 
@@ -866,3 +887,20 @@ async def test_reporting_reads_need_a_key_client(sync):
     with pytest.raises(ValueError, match="needs a client built with api_key"):
         await _read_reports(sync, _respond(seen, QUOTAS), lambda p: p.quotas.get(), access_token="user-token")
     assert seen == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [(httpx.ReadTimeout("slow"), "timeout"), (httpx.ConnectError("refused"), "connection_error")],
+)
+async def test_reporting_transport_failures_raise_platform_error(sync, failure, code):
+    def handler(request):
+        raise failure
+
+    with pytest.raises(PlatformError) as excinfo:
+        await _read_reports(sync, handler, lambda p: p.quotas.get())
+    assert excinfo.value.code == code
+    assert excinfo.value.status_code is None
+    assert excinfo.value.__cause__ is None

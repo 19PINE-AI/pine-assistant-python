@@ -9,16 +9,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### New
 
-- **Read quotas, balance and credit usage.** A partner client reads its limits
-  with `platform.quotas.get()`, what it owes with
-  `platform.billing.get_balance()` and `list_balance_transactions()`, and the
-  credits its managed users used with `platform.usage.get()`,
-  `list_sessions()` and `list_session_charges()`, on both async and sync
-  clients. Each call returns one typed page or figure; lists carry
-  `next_cursor`. Credit amounts are decimal strings. Ranges take
-  timezone-aware `datetime` values; invalid arguments raise `ValueError`
-  before any request. These reads have their own limit of 120 requests per
-  minute, and failures raise `PlatformError`.
+- **Read quotas, balance and credit usage.** A partner client calls
+  `platform.quotas.get()`, `platform.billing.get_balance()`,
+  `list_balance_transactions()`, `platform.usage.get()`, `list_sessions()` and
+  `list_session_charges()`, on both async and sync clients; lists carry
+  `next_cursor`. See docs/http-api.md for what the figures mean.
 - **Choose AI disclosure.**
   `sessions.update_config(ai_disclosure="on_request")` sets whether the
   assistant says it is an AI, on both async and sync clients. Requires a

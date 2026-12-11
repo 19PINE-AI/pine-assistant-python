@@ -223,18 +223,8 @@ The partner client also reads its own limits (`platform.quotas`), what it owes
 (`platform.billing`) and the credits its managed users used (`platform.usage`).
 
 ```python
-from datetime import datetime, timezone
-from decimal import Decimal
-
 quotas = await partner_client.platform.quotas.get()
 print(quotas.monthly_credits.used, "of", quotas.monthly_credits.limit)
-
-page = await partner_client.platform.usage.list_sessions(
-    starting_at=datetime(2026, 11, 1, tzinfo=timezone.utc),
-    ending_before=datetime(2026, 12, 1, tzinfo=timezone.utc),
-)
-for row in page.sessions:
-    print(row.managed_user.external_id, row.session_id, Decimal(row.credits_used))
 ```
 
 The methods and models are listed in

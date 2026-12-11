@@ -4,11 +4,6 @@ Pine Platform API — resources of a partner, authenticated by its secret key.
 A partner's secret key (``pine_sk_live_...`` / ``pine_sk_test_...``) belongs on
 its servers only. These requests act as the partner itself and never carry a
 ``Pine-Managed-User-Id`` header.
-
-The reporting reads (``quotas``, ``billing`` and ``usage``) have their own limit
-of 120 requests per minute per partner, separate from the request quota of the
-other Platform API and managed-user requests. Past it the server returns 429
-``too_many_requests``; this SDK does not retry.
 """
 
 from __future__ import annotations
@@ -30,7 +25,7 @@ from pine_assistant.models.platform import (
     SessionChargesPage,
     SessionUsagePage,
 )
-from pine_assistant.sessions import _page_limit, _session_id
+from pine_assistant.sessions import _page_limit
 from pine_assistant.transport.http import HttpClient, SyncHttpClient
 
 _Model = TypeVar("_Model", bound=BaseModel)
@@ -56,11 +51,26 @@ def validate_external_id(value: str, field: str = "external_id") -> str:
     return value
 
 
+def _is_canonical_id(value: object) -> bool:
+    return isinstance(value, str) and _USER_ID.fullmatch(value) is not None and int(value) <= _MAX_USER_ID
+
+
 def validate_user_id(value: str, field: str = "user_id") -> str:
     """Check the backend's Pine user ID rule; the value is never echoed on failure."""
-    if not isinstance(value, str) or not _USER_ID.fullmatch(value) or int(value) > _MAX_USER_ID:
+    if not _is_canonical_id(value):
         raise ValueError(
             f'{field} must be a string such as "123456789": the decimal Pine user ID, '
+            "with no sign, spaces or leading zeros"
+        )
+    return value
+
+
+def _session_id(value: str | int) -> str:
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)
+    if not isinstance(value, str) or not _is_canonical_id(value):
+        raise ValueError(
+            "session_id must be a decimal session ID from 1 to 9223372036854775807, "
             "with no sign, spaces or leading zeros"
         )
     return value
@@ -118,18 +128,16 @@ def _time(value: datetime, field: str) -> str:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _range(starting_at: datetime | None, ending_before: datetime | None) -> dict[str, str | int]:
+def _range(
+    starting_at: datetime | None, ending_before: datetime | None, *, required: bool = False,
+) -> dict[str, str | int]:
     if starting_at is None and ending_before is None:
+        if required:
+            raise ValueError("starting_at and ending_before are required")
         return {}
     if starting_at is None or ending_before is None:
         raise ValueError("pass starting_at and ending_before together")
     return {"starting_at": _time(starting_at, "starting_at"), "ending_before": _time(ending_before, "ending_before")}
-
-
-def _required_range(starting_at: datetime, ending_before: datetime) -> dict[str, str | int]:
-    if starting_at is None or ending_before is None:
-        raise ValueError("starting_at and ending_before are required")
-    return _range(starting_at, ending_before)
 
 
 def _page(cursor: str | None, limit: int | None) -> dict[str, str | int]:
@@ -146,7 +154,7 @@ def _page(cursor: str | None, limit: int | None) -> dict[str, str | int]:
 def _session_usage_query(
     starting_at: datetime, ending_before: datetime, external_id: str | None, cursor: str | None, limit: int | None,
 ) -> dict[str, str | int]:
-    params = _required_range(starting_at, ending_before)
+    params = _range(starting_at, ending_before, required=True)
     if external_id is not None:
         params["external_id"] = validate_external_id(external_id)
     return params | _page(cursor, limit)
@@ -292,12 +300,7 @@ class QuotasAPI:
         self._http = http
 
     async def get(self) -> Quotas:
-        """Return each of the partner's limits with its current use, read in one snapshot.
-
-        ``managed_users`` and ``running_sessions`` are counts;
-        ``monthly_credits`` covers the current UTC calendar month. A limit of 0
-        allows nothing, and ``used`` can exceed ``limit``.
-        """
+        """Return each of the partner's limits with its current use; see docs/http-api.md."""
         return await _read(self._http, _QUOTAS, Quotas, "quotas response")
 
 
@@ -314,7 +317,7 @@ class BillingAPI:
         self._http = http
 
     async def get_balance(self) -> CreditBalance:
-        """Return what the partner owes: credits used, granted and paid, and the outstanding amount."""
+        """Return what the partner owes; see docs/http-api.md."""
         return await _read(self._http, _BALANCE, CreditBalance, "balance response")
 
     async def list_balance_transactions(
@@ -328,10 +331,9 @@ class BillingAPI:
         """List one page of credit grants, payments and reversals, newest first.
 
         Pass ``starting_at`` and ``ending_before`` together, as timezone-aware
-        datetimes, to list only transactions created in
-        ``[starting_at, ending_before)``; the range may span at most 93 days.
-        For the next page pass ``next_cursor`` as ``cursor`` with the same range.
-        ``limit`` is 1-100; the server defaults to 20.
+        datetimes, or neither. For the next page pass ``next_cursor`` as
+        ``cursor`` with the same range. Invalid arguments raise ``ValueError``
+        before any request.
         """
         params = _range(starting_at, ending_before) | _page(cursor, limit)
         return await _read(
@@ -365,13 +367,8 @@ class UsageAPI:
         self._http = http
 
     async def get(self, *, starting_at: datetime, ending_before: datetime) -> CreditUsage:
-        """Return the credits charged with ``charged_at`` in ``[starting_at, ending_before)``.
-
-        Both are timezone-aware datetimes; the range may span at most 93 days.
-        Over a whole UTC calendar month the result equals that month's
-        ``monthly_credits.used`` from :meth:`QuotasAPI.get`.
-        """
-        params = _required_range(starting_at, ending_before)
+        """Return the credits used in ``[starting_at, ending_before)``, both timezone-aware datetimes."""
+        params = _range(starting_at, ending_before, required=True)
         return await _read(self._http, _USAGE, CreditUsage, "usage response", params)
 
     async def list_sessions(
@@ -383,12 +380,11 @@ class UsageAPI:
         cursor: str | None = None,
         limit: int | None = None,
     ) -> SessionUsagePage:
-        """List one page of the credits charged per session in ``[starting_at, ending_before)``.
+        """List one page of the credits used per session in ``[starting_at, ending_before)``.
 
-        Each row covers only the session's charges inside the range, and the
-        rows sum to :meth:`get` for the same range. ``external_id`` lists only
-        that managed user's sessions. For the next page pass ``next_cursor`` as
-        ``cursor`` with the same range and ``external_id``.
+        ``external_id`` lists only that managed user's sessions. For the next
+        page pass ``next_cursor`` as ``cursor`` with the same range and
+        ``external_id``.
         """
         params = _session_usage_query(starting_at, ending_before, external_id, cursor, limit)
         return await _read(self._http, _SESSION_USAGE, SessionUsagePage, "session usage response", params)
@@ -404,10 +400,10 @@ class UsageAPI:
     ) -> SessionChargesPage:
         """List one page of a session's charges, oldest first.
 
-        Pass ``starting_at`` and ``ending_before`` together to list only charges
-        with ``charged_at`` in ``[starting_at, ending_before)``. A session in
-        which none of your managed users was charged raises
-        :class:`PlatformError` 404 ``platform_session_not_found``.
+        ``session_id`` is the decimal session ID, as a string or ``int``. Pass
+        ``starting_at`` and ``ending_before`` together, or neither. A session
+        without your charges raises :class:`PlatformError` 404
+        ``platform_session_not_found``.
         """
         path = _charges_path(session_id)
         params = _range(starting_at, ending_before) | _page(cursor, limit)
@@ -419,7 +415,7 @@ class SyncUsageAPI:
         self._http = http
 
     def get(self, *, starting_at: datetime, ending_before: datetime) -> CreditUsage:
-        params = _required_range(starting_at, ending_before)
+        params = _range(starting_at, ending_before, required=True)
         return _sync_read(self._http, _USAGE, CreditUsage, "usage response", params)
 
     def list_sessions(
