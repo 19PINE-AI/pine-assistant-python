@@ -91,7 +91,7 @@ The session's `state` shows where the task is:
 | `task_paused` | The task is paused because you stopped it, or, for a managed user, because a limit of the partner is reached. Call `start` to continue (after the limit allows it). |
 | `task_finished` | The task is done. Read the result as described in [Where the result is](#where-the-result-is). |
 | `task_cancelled` | The task was cancelled. |
-| `credits_exhausted` | The agent is suspended because the user's credits are used up. The session is shown in this state instead of the state it is stored in; `stop` acts on the stored state, usually `chat`. |
+| `credits_exhausted` | The agent is suspended for credits. The session is shown in this state instead of the state it is stored in; `stop` acts on the stored state, usually `chat`. |
 
 ## Stop and continue
 
