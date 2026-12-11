@@ -18,8 +18,8 @@ SDK in two ways:
 
 ## Use Pine through MCP (recommended)
 
-Pine is usually used by an agent, agent to agent, so we recommend integrating
-through MCP rather than hard-coding an integration.
+Pine is usually called by another agent, so we recommend connecting it through
+MCP instead of coding against the API.
 
 The MCP server is `https://mcp.pine.im/mcp`. To install and connect, see
 [pine.im/features/mcp](https://pine.im/features/mcp).
