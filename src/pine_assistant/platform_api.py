@@ -4,23 +4,45 @@ Pine Platform API — resources of a partner, authenticated by its secret key.
 A partner's secret key (``pine_sk_live_...`` / ``pine_sk_test_...``) belongs on
 its servers only. These requests act as the partner itself and never carry a
 ``Pine-Managed-User-Id`` header.
+
+The reporting reads (``quotas``, ``billing`` and ``usage``) have their own limit
+of 120 requests per minute per partner, separate from the request quota of the
+other Platform API and managed-user requests. Past it the server returns 429
+``too_many_requests``; this SDK does not retry.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, TypeVar
 from urllib.parse import quote
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from pine_assistant.errors import PineAIError, PlatformError
-from pine_assistant.models.platform import ManagedUser
+from pine_assistant.models.platform import (
+    BalanceTransactionsPage,
+    CreditBalance,
+    CreditUsage,
+    ManagedUser,
+    Quotas,
+    SessionChargesPage,
+    SessionUsagePage,
+)
+from pine_assistant.sessions import _page_limit, _session_id
 from pine_assistant.transport.http import HttpClient, SyncHttpClient
+
+_Model = TypeVar("_Model", bound=BaseModel)
 
 _ASSISTANT_KEYS = frozenset({"identity_id", "name"})
 _EXTERNAL_ID = re.compile(r"[A-Za-z0-9_:|-][A-Za-z0-9._:|-]{0,127}")
 _MANAGED_USERS = "/platform/v1/managed-users"
+_QUOTAS = "/platform/v1/quotas"
+_BALANCE = "/platform/v1/billing/balance"
+_BALANCE_TRANSACTIONS = "/platform/v1/billing/balance-transactions"
+_USAGE = "/platform/v1/usage"
+_SESSION_USAGE = "/platform/v1/usage/sessions"
 _USER_ID = re.compile(r"[1-9][0-9]{0,18}")
 _MAX_USER_ID = 9223372036854775807
 
@@ -79,11 +101,79 @@ def _platform_failure(error: PineAIError) -> PlatformError:
     return PlatformError("Pine Platform API request failed", error.code, status_code=error.status_code)
 
 
-def _parse_managed_user(payload: object) -> ManagedUser:
+def _parse(model: type[_Model], payload: object, what: str) -> _Model:
     try:
-        return ManagedUser.model_validate(payload)
+        return model.model_validate(payload)
     except ValidationError:
-        raise PlatformError("Pine Platform API returned an invalid managed user", "invalid_response") from None
+        raise PlatformError(f"Pine Platform API returned an invalid {what}", "invalid_response") from None
+
+
+def _parse_managed_user(payload: object) -> ManagedUser:
+    return _parse(ManagedUser, payload, "managed user")
+
+
+def _time(value: datetime, field: str) -> str:
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        raise ValueError(f"{field} must be a timezone-aware datetime")
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _range(starting_at: datetime | None, ending_before: datetime | None) -> dict[str, str | int]:
+    if starting_at is None and ending_before is None:
+        return {}
+    if starting_at is None or ending_before is None:
+        raise ValueError("pass starting_at and ending_before together")
+    return {"starting_at": _time(starting_at, "starting_at"), "ending_before": _time(ending_before, "ending_before")}
+
+
+def _required_range(starting_at: datetime, ending_before: datetime) -> dict[str, str | int]:
+    if starting_at is None or ending_before is None:
+        raise ValueError("starting_at and ending_before are required")
+    return _range(starting_at, ending_before)
+
+
+def _page(cursor: str | None, limit: int | None) -> dict[str, str | int]:
+    params: dict[str, str | int] = {}
+    if cursor is not None:
+        if not isinstance(cursor, str) or not cursor:
+            raise ValueError("cursor must be the next_cursor of a previous page")
+        params["cursor"] = cursor
+    if limit is not None:
+        params["limit"] = _page_limit(limit)
+    return params
+
+
+def _session_usage_query(
+    starting_at: datetime, ending_before: datetime, external_id: str | None, cursor: str | None, limit: int | None,
+) -> dict[str, str | int]:
+    params = _required_range(starting_at, ending_before)
+    if external_id is not None:
+        params["external_id"] = validate_external_id(external_id)
+    return params | _page(cursor, limit)
+
+
+def _charges_path(session_id: str | int) -> str:
+    return f"{_SESSION_USAGE}/{_session_id(session_id)}/charges"
+
+
+async def _read(
+    http: HttpClient, path: str, model: type[_Model], what: str, params: dict[str, str | int] | None = None,
+) -> _Model:
+    try:
+        payload = await http.get(path, params=params or None, as_partner=True)
+    except PineAIError as exc:
+        raise _platform_failure(exc) from None
+    return _parse(model, payload, what)
+
+
+def _sync_read(
+    http: SyncHttpClient, path: str, model: type[_Model], what: str, params: dict[str, str | int] | None = None,
+) -> _Model:
+    try:
+        payload = http.get(path, params=params or None, as_partner=True)
+    except PineAIError as exc:
+        raise _platform_failure(exc) from None
+    return _parse(model, payload, what)
 
 
 class ManagedUsersAPI:
@@ -197,13 +287,180 @@ class SyncManagedUsersAPI:
         return _parse_managed_user(payload)
 
 
+class QuotasAPI:
+    def __init__(self, http: HttpClient):
+        self._http = http
+
+    async def get(self) -> Quotas:
+        """Return each of the partner's limits with its current use, read in one snapshot.
+
+        ``managed_users`` and ``running_sessions`` are counts;
+        ``monthly_credits`` covers the current UTC calendar month. A limit of 0
+        allows nothing, and ``used`` can exceed ``limit``.
+        """
+        return await _read(self._http, _QUOTAS, Quotas, "quotas response")
+
+
+class SyncQuotasAPI:
+    def __init__(self, http: SyncHttpClient):
+        self._http = http
+
+    def get(self) -> Quotas:
+        return _sync_read(self._http, _QUOTAS, Quotas, "quotas response")
+
+
+class BillingAPI:
+    def __init__(self, http: HttpClient):
+        self._http = http
+
+    async def get_balance(self) -> CreditBalance:
+        """Return what the partner owes: credits used, granted and paid, and the outstanding amount."""
+        return await _read(self._http, _BALANCE, CreditBalance, "balance response")
+
+    async def list_balance_transactions(
+        self,
+        *,
+        starting_at: datetime | None = None,
+        ending_before: datetime | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> BalanceTransactionsPage:
+        """List one page of credit grants, payments and reversals, newest first.
+
+        Pass ``starting_at`` and ``ending_before`` together, as timezone-aware
+        datetimes, to list only transactions created in
+        ``[starting_at, ending_before)``; the range may span at most 93 days.
+        For the next page pass ``next_cursor`` as ``cursor`` with the same range.
+        ``limit`` is 1-100; the server defaults to 20.
+        """
+        params = _range(starting_at, ending_before) | _page(cursor, limit)
+        return await _read(
+            self._http, _BALANCE_TRANSACTIONS, BalanceTransactionsPage, "balance transactions response", params,
+        )
+
+
+class SyncBillingAPI:
+    def __init__(self, http: SyncHttpClient):
+        self._http = http
+
+    def get_balance(self) -> CreditBalance:
+        return _sync_read(self._http, _BALANCE, CreditBalance, "balance response")
+
+    def list_balance_transactions(
+        self,
+        *,
+        starting_at: datetime | None = None,
+        ending_before: datetime | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> BalanceTransactionsPage:
+        params = _range(starting_at, ending_before) | _page(cursor, limit)
+        return _sync_read(
+            self._http, _BALANCE_TRANSACTIONS, BalanceTransactionsPage, "balance transactions response", params,
+        )
+
+
+class UsageAPI:
+    def __init__(self, http: HttpClient):
+        self._http = http
+
+    async def get(self, *, starting_at: datetime, ending_before: datetime) -> CreditUsage:
+        """Return the credits charged with ``charged_at`` in ``[starting_at, ending_before)``.
+
+        Both are timezone-aware datetimes; the range may span at most 93 days.
+        Over a whole UTC calendar month the result equals that month's
+        ``monthly_credits.used`` from :meth:`QuotasAPI.get`.
+        """
+        params = _required_range(starting_at, ending_before)
+        return await _read(self._http, _USAGE, CreditUsage, "usage response", params)
+
+    async def list_sessions(
+        self,
+        *,
+        starting_at: datetime,
+        ending_before: datetime,
+        external_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> SessionUsagePage:
+        """List one page of the credits charged per session in ``[starting_at, ending_before)``.
+
+        Each row covers only the session's charges inside the range, and the
+        rows sum to :meth:`get` for the same range. ``external_id`` lists only
+        that managed user's sessions. For the next page pass ``next_cursor`` as
+        ``cursor`` with the same range and ``external_id``.
+        """
+        params = _session_usage_query(starting_at, ending_before, external_id, cursor, limit)
+        return await _read(self._http, _SESSION_USAGE, SessionUsagePage, "session usage response", params)
+
+    async def list_session_charges(
+        self,
+        session_id: str | int,
+        *,
+        starting_at: datetime | None = None,
+        ending_before: datetime | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> SessionChargesPage:
+        """List one page of a session's charges, oldest first.
+
+        Pass ``starting_at`` and ``ending_before`` together to list only charges
+        with ``charged_at`` in ``[starting_at, ending_before)``. A session in
+        which none of your managed users was charged raises
+        :class:`PlatformError` 404 ``platform_session_not_found``.
+        """
+        path = _charges_path(session_id)
+        params = _range(starting_at, ending_before) | _page(cursor, limit)
+        return await _read(self._http, path, SessionChargesPage, "session charges response", params)
+
+
+class SyncUsageAPI:
+    def __init__(self, http: SyncHttpClient):
+        self._http = http
+
+    def get(self, *, starting_at: datetime, ending_before: datetime) -> CreditUsage:
+        params = _required_range(starting_at, ending_before)
+        return _sync_read(self._http, _USAGE, CreditUsage, "usage response", params)
+
+    def list_sessions(
+        self,
+        *,
+        starting_at: datetime,
+        ending_before: datetime,
+        external_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> SessionUsagePage:
+        params = _session_usage_query(starting_at, ending_before, external_id, cursor, limit)
+        return _sync_read(self._http, _SESSION_USAGE, SessionUsagePage, "session usage response", params)
+
+    def list_session_charges(
+        self,
+        session_id: str | int,
+        *,
+        starting_at: datetime | None = None,
+        ending_before: datetime | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> SessionChargesPage:
+        path = _charges_path(session_id)
+        params = _range(starting_at, ending_before) | _page(cursor, limit)
+        return _sync_read(self._http, path, SessionChargesPage, "session charges response", params)
+
+
 class PlatformAPI:
     """Platform API resources for a client built with ``api_key``."""
 
     def __init__(self, http: HttpClient):
         self.managed_users = ManagedUsersAPI(http)
+        self.quotas = QuotasAPI(http)
+        self.billing = BillingAPI(http)
+        self.usage = UsageAPI(http)
 
 
 class SyncPlatformAPI:
     def __init__(self, http: SyncHttpClient):
         self.managed_users = SyncManagedUsersAPI(http)
+        self.quotas = SyncQuotasAPI(http)
+        self.billing = SyncBillingAPI(http)
+        self.usage = SyncUsageAPI(http)

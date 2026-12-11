@@ -217,6 +217,34 @@ example 401 for a bad key, 403 for a suspended partner, 404
 Like every SDK error, it never reproduces the upstream body, the key, the
 `external_id` or the user ID.
 
+### Reporting: quotas, balance and usage
+
+The partner client also reads its own limits (`platform.quotas`), what it owes
+(`platform.billing`) and the credits its managed users used
+(`platform.usage`, from Pine's record of charges). Credit amounts are decimal
+strings such as `"1250.50"`; use `decimal.Decimal`. Ranges are timezone-aware
+`datetime` values, `[starting_at, ending_before)`, at most 93 days. Lists
+return one page with `next_cursor`, which is `None` on the last page. These
+reads have their own limit of 120 requests per minute.
+
+```python
+from datetime import datetime, timezone
+from decimal import Decimal
+
+quotas = await partner_client.platform.quotas.get()
+print(quotas.monthly_credits.used, "of", quotas.monthly_credits.limit)
+
+page = await partner_client.platform.usage.list_sessions(
+    starting_at=datetime(2026, 11, 1, tzinfo=timezone.utc),
+    ending_before=datetime(2026, 12, 1, tzinfo=timezone.utc),
+)
+for row in page.sessions:
+    print(row.managed_user.external_id, row.session_id, Decimal(row.credits_used))
+```
+
+The methods, models and errors are listed in
+[docs/sdk-api.md](https://github.com/19PINE-AI/pine-assistant-python/blob/main/docs/sdk-api.md#quotas-balance-and-usage).
+
 ## Quick Start (Sync REST)
 
 `PineAI` is a synchronous REST client. It returns values directly for auth and

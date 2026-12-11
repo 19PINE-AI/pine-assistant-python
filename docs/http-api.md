@@ -296,3 +296,169 @@ happen.
 Over HTTP only, send messages with `POST /v2/sessions/{id}/messages`. Read the
 replies and the `state` with `GET /v2/sessions/{id}/messages` and
 `GET /v2/sessions/{id}`.
+
+## Quotas, balance and usage
+
+These `GET` routes report your limits, what you owe, and the credits your
+managed users used. Send only `Authorization: Bearer <key>`, as for
+`/platform/v1/managed-users`; do not send `Pine-Managed-User-Id`.
+
+| Request | What it returns | SDK |
+|---|---|---|
+| `GET /platform/v1/quotas` | Each limit with its current use. | `platform.quotas.get()` |
+| `GET /platform/v1/billing/balance` | What you owe. | `platform.billing.get_balance()` |
+| `GET /platform/v1/billing/balance-transactions` | Credit grants, payments and reversals, newest first. | `platform.billing.list_balance_transactions()` |
+| `GET /platform/v1/usage` | The credits used in a range. | `platform.usage.get()` |
+| `GET /platform/v1/usage/sessions` | The credits used per session in a range. | `platform.usage.list_sessions()` |
+| `GET /platform/v1/usage/sessions/{session_id}/charges` | One session's charges, oldest first. | `platform.usage.list_session_charges()` |
+
+### Credits and times
+
+Every credit amount is a decimal string with exactly two fractional digits,
+such as `"1250.50"`; zero is `"0.00"`. Parse it as a decimal, never as a
+float. Every time in a response is RFC 3339 in UTC.
+
+Each piece of a managed user's work that costs credits is recorded once as a
+*charge*, with the time it was recorded, `charged_at`. These routes are the
+record of credit use: not the credits a task summary or a tool status shows.
+
+### Time ranges and pages
+
+| Query | Rule |
+|---|---|
+| `starting_at` | Start of the range (inclusive), RFC 3339 with any offset, for example `2026-11-01T00:00:00Z`. |
+| `ending_before` | End of the range (exclusive), in the same form. Later than `starting_at`, at most 93 days (93 × 24 hours) after it. |
+| `limit` | 1-100, default 20. |
+| `cursor` | The `next_cursor` of the previous page, unchanged. |
+
+Send `starting_at` and `ending_before` together. Precision is one
+microsecond. Encode `+` in an offset as `%2B` in the query.
+
+A list returns `next_cursor`. While it is not `null`, request the next page
+with `cursor` set to it and the same range (and `external_id`); `limit` may
+change. `null` means the last page. The cursor is opaque and valid only with
+the arguments it was returned for.
+
+### Quotas
+
+`GET /platform/v1/quotas` returns, in one snapshot:
+
+```json
+{
+  "managed_users": {"used": 37, "limit": 50},
+  "running_sessions": {"used": 3, "limit": 10},
+  "monthly_credits": {"used": "182340.50", "limit": "500000.00",
+                      "period_start": "2026-11-01T00:00:00Z", "period_end": "2026-12-01T00:00:00Z"}
+}
+```
+
+- `managed_users`: all your managed users, banned and archived ones included.
+  Creating one fails once `used` reaches `limit`.
+- `running_sessions`: sessions in `task_processing`. Starting or resuming a
+  task fails once `used` reaches `limit`.
+- `monthly_credits`: the credits used in the current UTC calendar month,
+  `[period_start, period_end)`. New work is refused once `used` reaches
+  `limit`.
+
+A `limit` of 0 allows nothing. `used` can exceed `limit`: lowering a limit
+removes nothing, and work already running is paused only after the charge
+that reaches the monthly limit.
+
+### Balance
+
+`GET /platform/v1/billing/balance` returns what you owe, in one snapshot:
+`{"credits_used", "credits_granted", "credits_paid", "credits_outstanding"}`.
+The balance carries forward: there are no billing periods or invoices.
+
+- `credits_used`: every credit your managed users used, across all months.
+- `credits_granted` and `credits_paid`: the credits of all credit grants and
+  of all payments, each net of its reversals.
+- `credits_outstanding`: `credits_used - credits_granted - credits_paid`,
+  negative while you hold a credit balance. Read it as returned.
+
+### Balance transactions
+
+`GET /platform/v1/billing/balance-transactions` takes an optional range,
+`cursor` and `limit`. A range selects transactions by `created_at`. The
+response `data` is `{"balance_transactions": [...], "next_cursor"}`, newest
+first. Each transaction has every member; the ones its type does not use are
+`null`:
+
+| Member | Meaning |
+|---|---|
+| `id` | The transaction's ID, a decimal string. |
+| `type` | `credit_grant`, `payment` or `reversal`. More may be added: treat an unknown type by its `credits`. |
+| `credits` | The signed effect on the amount owed: negative for grants and payments. |
+| `description` | Why the credits were granted or reversed; `null` for a payment. |
+| `payment` | `{"amount", "currency", "reference", "paid_at"}` for a payment, else `null`. `amount` is money in `currency` (`USD`), not credits. `reference` may be `null`. |
+| `reversed_transaction_id` | For a reversal, the `id` of the grant or payment it cancels in full; else `null`. |
+| `created_at` | When Pine recorded the transaction. |
+
+Transactions never change. An error is cancelled by a `reversal`.
+
+### Usage
+
+`GET /platform/v1/usage` needs a range. It returns
+`{"starting_at", "ending_before", "credits_used"}`: the credits of the charges
+with `charged_at` in the range, and the range in UTC. Over a whole UTC
+calendar month it equals that month's `monthly_credits.used`.
+
+### Usage per session
+
+`GET /platform/v1/usage/sessions` needs a range and takes optional
+`external_id`, `cursor` and `limit`. The response `data` is
+`{"sessions": [...], "next_cursor"}`, by `session_id` descending:
+
+| Member | Meaning |
+|---|---|
+| `session_id` | The session; `null` for a managed user's older charges recorded without a session, listed last. |
+| `managed_user` | `{"id", "external_id"}` of the managed user. |
+| `credits_used` | The credits of the session's charges in the range. |
+| `first_charged_at`, `last_charged_at` | `charged_at` of the session's first and last charge in the range. |
+
+A row covers only the charges inside the range, and the rows sum to
+`/usage` for the same range. Deleted sessions are listed too. With
+`external_id`, only that managed user's sessions are listed; an `external_id`
+that is not one of yours returns an empty list.
+
+### Charges of a session
+
+`GET /platform/v1/usage/sessions/{session_id}/charges` takes an optional
+range, `cursor` and `limit`. The response `data` is
+`{"charges": [...], "next_cursor"}`, oldest first:
+
+| Member | Meaning |
+|---|---|
+| `id` | Stable and opaque. Use it to remove duplicates. |
+| `credits` | The credits charged, greater than zero. |
+| `group_id` | The conversation turn that was current when the charge was recorded, the `metadata.group_id` of that turn's messages; `null` when there is none. |
+| `charged_at` | When the charge was recorded. |
+
+The charges in a range sum to the session's row in `/usage/sessions` for that
+range. A session with charges, but none in the range, returns an empty list.
+
+### Freshness
+
+A charge is normally readable within seconds of its `charged_at`. A range
+that ends more than 10 minutes in the past normally returns the same result on
+every read. Charges of managed users that Pine has permanently deleted leave
+the usage routes but stay in `monthly_credits.used` and the balance.
+
+### Rate limit
+
+These six routes share a limit of 120 requests per minute per partner,
+across all its keys, counted in fixed one-minute windows. They do not count
+against the limit of your other requests. Past it, they return 429
+`too_many_requests` without `Retry-After`: retry with exponential backoff and
+jitter.
+
+### Errors
+
+| Status | Code | Cause |
+|---|---|---|
+| 400 | `invalid_request` | A query value is malformed; a required range is missing or only one end is sent; `ending_before` is not later than `starting_at`, or the range is longer than 93 days; `limit` is outside 1-100; or `cursor` is malformed or was returned for other arguments. |
+| 401 | `unauthorized` | The key is missing, unknown or revoked. |
+| 403 | `platform_access_suspended` | Your access is suspended. |
+| 404 | `platform_session_not_found` | Charges only: none of your managed users was charged in the session, including a session with no charge yet. |
+| 429 | `too_many_requests` | More than 120 of these requests in a minute. |
+| 500 | `server_internal_error` | The server failed. |

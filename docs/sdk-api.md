@@ -48,6 +48,9 @@ async with AsyncPineAI(api_key=key, user_id=user.id) as client:
 | `platform.managed_users.update(external_id, *, email=None, name=None, phone=None, assistant=None)` | `ManagedUser` after the change. |
 | `settings.assistant_identities()` | `AssistantIdentityCatalog`: the identities to choose an assistant from. |
 
+The partner client also reads its limits, balance and credit usage; see
+[Quotas, balance and usage](#quotas-balance-and-usage).
+
 `ManagedUser` has `id`, `external_id`, `email`, `name`, `phone`, `assistant`
 and `created_at`. Pass `id` as `user_id`. `assistant` is a
 `ManagedUserAssistant` with `identity_id` and `name`, or `None` when the user
@@ -312,3 +315,161 @@ Error messages never contain the key, the `external_id` or the user ID.
 | `validate_client_now_date(value)` | Checks that a `client_now_date` has a UTC offset. |
 | `API_KEY_PREFIXES` | The prefixes that a valid key starts with. |
 | `MANAGED_USER_HEADER` | `"Pine-Managed-User-Id"` |
+
+## Quotas, balance and usage
+
+A partner client reads its own limits, what it owes, and the credits its
+managed users used. Every method reads one page or one figure and sends one
+request.
+
+| Method | Returns |
+|---|---|
+| `platform.quotas.get()` | `Quotas`: each limit with its current use. |
+| `platform.billing.get_balance()` | `CreditBalance`: what you owe. |
+| `platform.billing.list_balance_transactions(*, starting_at=None, ending_before=None, cursor=None, limit=None)` | `BalanceTransactionsPage`: credit grants, payments and reversals, newest first. |
+| `platform.usage.get(*, starting_at, ending_before)` | `CreditUsage`: the credits used in the range. |
+| `platform.usage.list_sessions(*, starting_at, ending_before, external_id=None, cursor=None, limit=None)` | `SessionUsagePage`: the credits used per session in the range. |
+| `platform.usage.list_session_charges(session_id, *, starting_at=None, ending_before=None, cursor=None, limit=None)` | `SessionChargesPage`: one session's charges, oldest first. |
+
+`PineAI` has the same methods. They need a client built with `api_key`; with
+`user_id` too, they still act as the partner and send no
+`Pine-Managed-User-Id`.
+
+### Credits and times
+
+Every credit amount is a decimal string with two fractional digits, such as
+`"1250.50"`, as the server sends it. Use `decimal.Decimal` for arithmetic,
+never `float`. Every time in a response is an RFC 3339 string in UTC.
+
+Credit use comes from Pine's record of charges. Each piece of a managed user's
+work that costs credits is recorded once as a charge, with the time it was
+recorded, `charged_at`. Usage ranges select charges by `charged_at`. Only
+these reads report credit use: not the credits a task summary or a tool
+status shows.
+
+### Time ranges and pages
+
+- `starting_at` and `ending_before` are timezone-aware `datetime` values. The
+  range is `[starting_at, ending_before)`; it may span at most 93 days, and
+  `ending_before` must be later than `starting_at`. `usage.get()` and
+  `usage.list_sessions()` need a range. The other methods take both or
+  neither.
+- `limit` is 1 to 100; the server uses 20 when it is `None`.
+- Each page has `next_cursor`. While it is not `None`, read the next page with
+  `cursor=page.next_cursor` and the same range and `external_id`. `None` means
+  the last page.
+
+A naive `datetime`, a string time, only one end of a range, a `limit` outside
+1 to 100, an empty `cursor`, an invalid `external_id` or an invalid
+`session_id` raises `ValueError` before any request is sent. The server checks
+the span and the order of the range and returns 400.
+
+```python
+from datetime import datetime, timezone
+from decimal import Decimal
+
+november = {
+    "starting_at": datetime(2026, 11, 1, tzinfo=timezone.utc),
+    "ending_before": datetime(2026, 12, 1, tzinfo=timezone.utc),
+}
+used = Decimal((await partner_client.platform.usage.get(**november)).credits_used)
+
+cursor = None
+while True:
+    page = await partner_client.platform.usage.list_sessions(**november, cursor=cursor, limit=100)
+    for row in page.sessions:
+        print(row.managed_user.external_id, row.session_id, Decimal(row.credits_used))
+    if page.next_cursor is None:
+        break
+    cursor = page.next_cursor
+```
+
+### Quotas
+
+`Quotas` has `managed_users`, `running_sessions` and `monthly_credits`, read
+in one snapshot. A `limit` of 0 allows nothing. `used` can exceed `limit`:
+lowering a limit removes nothing, and work already running is paused only
+after the charge that reaches the monthly limit.
+
+| Member | Type | Meaning |
+|---|---|---|
+| `managed_users` | `CountQuota` (`used`, `limit`: `int`) | All your managed users, banned and archived ones included. Creating one fails once `used` reaches `limit`. |
+| `running_sessions` | `CountQuota` | Sessions in `task_processing`. Starting or resuming a task fails once `used` reaches `limit`. |
+| `monthly_credits` | `MonthlyCreditsQuota` (`used`, `limit`, `period_start`, `period_end`) | Credits used in the current UTC calendar month, `[period_start, period_end)`. New work is refused once `used` reaches `limit`. |
+
+### Balance
+
+`CreditBalance` is what you owe, read in one snapshot. It carries forward:
+there are no billing periods or invoices.
+
+| Member | Meaning |
+|---|---|
+| `credits_used` | Every credit your managed users used, across all months. |
+| `credits_granted` | The credits of all credit grants, net of their reversals. |
+| `credits_paid` | The credits of all payments, net of their reversals. |
+| `credits_outstanding` | `credits_used - credits_granted - credits_paid`. Negative while you hold a credit balance. Read it as returned. |
+
+`list_balance_transactions()` lists what changed the amount owed. A
+`BalanceTransaction` has `id`, `type`, `credits`, `description`, `payment`,
+`reversed_transaction_id` and `created_at` (when Pine recorded it).
+Transactions never change; an error is cancelled by a reversal.
+
+| `type` | Meaning |
+|---|---|
+| `"credit_grant"` | Credits Pine grants. `description` says why. |
+| `"payment"` | Credits for a payment Pine received. `payment` has `amount` (money, not credits), `currency`, `reference` (or `None`) and `paid_at`. `description` is `None`. |
+| `"reversal"` | Cancels the whole grant or payment named by `reversed_transaction_id`. |
+
+`credits` is the signed effect on the amount owed: negative for grants and
+payments. More types may be added; treat an unknown type by its `credits`. A
+range selects transactions by `created_at`.
+
+### Usage
+
+- `usage.get()` returns `CreditUsage`: `credits_used` of the charges in the
+  range, with the range echoed as `starting_at` and `ending_before`. Over a
+  whole UTC calendar month it equals that month's `monthly_credits.used`.
+- `usage.list_sessions()` returns one `SessionUsage` per session charged in
+  the range, by `session_id` descending: `session_id`, `managed_user`
+  (`ManagedUserReference` with `id` and `external_id`), `credits_used`, and
+  `first_charged_at` and `last_charged_at` of its charges in the range. A row
+  covers only the charges inside the range, and the rows sum to
+  `usage.get()`. Deleted sessions are listed too. `session_id` is `None` for
+  a managed user's older charges recorded without a session. With
+  `external_id`, only that managed user's sessions are listed; an unknown
+  `external_id` gives an empty list.
+- `usage.list_session_charges()` returns the session's `Charge`s, oldest
+  first: `id` (stable; use it to remove duplicates), `credits`, `group_id`
+  and `charged_at`. `group_id` is the conversation turn that was current when
+  the charge was recorded (the `metadata.group_id` of its messages), or
+  `None`. The charges in a range sum to the session's `list_sessions()` row
+  for that range.
+
+A charge is normally readable within seconds of its `charged_at`. A range
+that ends more than 10 minutes in the past normally returns the same result
+on every read. Charges of managed users that Pine has permanently deleted stay
+in `monthly_credits.used` and `credits_used` of the balance, but leave the
+usage reads.
+
+### Rate limit
+
+These six methods share a limit of 120 requests per minute per partner,
+across all its keys. They do not count against the limit of your other
+requests. Past it, the server returns 429 `too_many_requests` without
+`Retry-After`. The SDK does not retry: back off with jitter and try again.
+
+### Errors
+
+Every method raises `PlatformError`:
+
+| Status | Code | Cause |
+|---|---|---|
+| 400 | `invalid_request` | The range spans more than 93 days or `ending_before` is not later than `starting_at`, or `cursor` was returned for other arguments. |
+| 401 | `unauthorized` | The key is unknown or revoked. |
+| 403 | `platform_access_suspended` | Your access is suspended. |
+| 404 | `platform_session_not_found` | `list_session_charges()` only: none of your managed users was charged in the session, including a session with no charge yet. |
+| 429 | `too_many_requests` | More than 120 of these requests in a minute. |
+| 500 | `server_internal_error` | The server failed. |
+
+A response that does not match the model raises `PlatformError` with code
+`invalid_response`.

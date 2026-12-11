@@ -3,6 +3,8 @@
 import asyncio
 import json
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -15,11 +17,17 @@ from pine_assistant import (
     MANAGED_USER_HEADER,
     AsyncPineAI,
     AuthError,
+    BalanceTransactionsPage,
     ConnectionError,
+    CreditBalance,
+    CreditUsage,
     ManagedUser,
     PineAI,
     PlatformError,
+    Quotas,
+    SessionChargesPage,
     SessionError,
+    SessionUsagePage,
     validate_external_id,
     validate_user_id,
 )
@@ -565,3 +573,296 @@ async def test_documented_managed_user_restrictions_raise_the_resource_error_typ
     for excinfo in (listed, identity):
         assert (excinfo.value.code, excinfo.value.status_code) == ("platform_managed_user_not_found", 404)
         _assert_no_secrets(str(excinfo.value))
+
+
+STARTING_AT = datetime(2026, 11, 1, tzinfo=timezone.utc)
+ENDING_BEFORE = datetime(2026, 12, 1, tzinfo=timezone.utc)
+RANGE = {"starting_at": "2026-11-01T00:00:00Z", "ending_before": "2026-12-01T00:00:00Z"}
+SESSION_ID = "7389"
+
+QUOTAS = {
+    "managed_users": {"used": 37, "limit": 50},
+    "running_sessions": {"used": 3, "limit": 10},
+    "monthly_credits": {
+        "used": "182340.50",
+        "limit": "500000.00",
+        "period_start": "2026-11-01T00:00:00Z",
+        "period_end": "2026-12-01T00:00:00Z",
+    },
+}
+BALANCE = {
+    "credits_used": "1250.50",
+    "credits_granted": "1500.00",
+    "credits_paid": "0.00",
+    "credits_outstanding": "-249.50",
+}
+BALANCE_TRANSACTIONS = {
+    "balance_transactions": [
+        {
+            "id": "12",
+            "type": "payment",
+            "credits": "-17000.00",
+            "description": None,
+            "payment": {"amount": "17000.00", "currency": "USD", "reference": None, "paid_at": "2026-11-03T00:00:00Z"},
+            "reversed_transaction_id": None,
+            "created_at": "2026-11-04T09:00:00Z",
+        },
+        {
+            "id": "11",
+            "type": "reversal",
+            "credits": "500.00",
+            "description": "Granted in error",
+            "payment": None,
+            "reversed_transaction_id": "10",
+            "created_at": "2026-11-02T09:00:00Z",
+        },
+    ],
+    "next_cursor": "btx-page-2",
+}
+USAGE = {**RANGE, "credits_used": "182340.50"}
+SESSION_USAGE = {
+    "sessions": [
+        {
+            "session_id": SESSION_ID,
+            "managed_user": {"id": PINE_USER_ID, "external_id": EXTERNAL_ID},
+            "credits_used": "24.00",
+            "first_charged_at": "2026-11-20T08:15:30.123456Z",
+            "last_charged_at": "2026-11-20T08:40:00Z",
+        },
+        {
+            "session_id": None,
+            "managed_user": {"id": PINE_USER_ID, "external_id": EXTERNAL_ID},
+            "credits_used": "1.50",
+            "first_charged_at": "2026-11-02T00:00:00Z",
+            "last_charged_at": "2026-11-02T00:00:00Z",
+        },
+    ],
+    "next_cursor": None,
+}
+CHARGES = {
+    "charges": [
+        {"id": "7389012345678901234", "credits": "12.00", "group_id": "4f1c2a9e", "charged_at": "2026-11-20T08:15:30Z"},
+        {"id": "7389012345678901235", "credits": "12.00", "group_id": None, "charged_at": "2026-11-20T08:40:00Z"},
+    ],
+    "next_cursor": "charge-page-2",
+}
+
+
+async def _read_reports(sync: bool, handler, read, **identity):
+    """Run ``read(client.platform)`` on a sync or async client over a mock transport."""
+    identity = identity or {"api_key": API_KEY, "user_id": PINE_USER_ID}
+    transport = httpx.MockTransport(handler)
+    if sync:
+        with PineAI(base_url="https://pine.test", http_transport=transport, **identity) as client:
+            return read(client.platform)
+    async with AsyncPineAI(base_url="https://pine.test", http_transport=transport, **identity) as client:
+        return await read(client.platform)
+
+
+def _respond(seen, data=None, status=200, code="platform_failure"):
+    def handler(request):
+        seen.append(request)
+        if status != 200:
+            return httpx.Response(status, json={"status": "error", "error": {"code": code, "message": API_KEY}})
+        return httpx.Response(200, json=success(data))
+
+    return handler
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize(
+    ("read", "path", "query", "data", "model"),
+    [
+        (lambda p: p.quotas.get(), "/api/platform/v1/quotas", {}, QUOTAS, Quotas),
+        (lambda p: p.billing.get_balance(), "/api/platform/v1/billing/balance", {}, BALANCE, CreditBalance),
+        (
+            lambda p: p.billing.list_balance_transactions(),
+            "/api/platform/v1/billing/balance-transactions", {}, BALANCE_TRANSACTIONS, BalanceTransactionsPage,
+        ),
+        (
+            lambda p: p.billing.list_balance_transactions(
+                starting_at=STARTING_AT, ending_before=ENDING_BEFORE, cursor="btx-page-2", limit=100,
+            ),
+            "/api/platform/v1/billing/balance-transactions",
+            {**RANGE, "cursor": "btx-page-2", "limit": "100"},
+            BALANCE_TRANSACTIONS,
+            BalanceTransactionsPage,
+        ),
+        (
+            lambda p: p.usage.get(
+                starting_at=datetime(2026, 10, 31, 20, 0, 0, 500, tzinfo=timezone(timedelta(hours=-4))),
+                ending_before=ENDING_BEFORE,
+            ),
+            "/api/platform/v1/usage",
+            {"starting_at": "2026-11-01T00:00:00.000500Z", "ending_before": "2026-12-01T00:00:00Z"},
+            USAGE,
+            CreditUsage,
+        ),
+        (
+            lambda p: p.usage.list_sessions(starting_at=STARTING_AT, ending_before=ENDING_BEFORE),
+            "/api/platform/v1/usage/sessions", RANGE, SESSION_USAGE, SessionUsagePage,
+        ),
+        (
+            lambda p: p.usage.list_sessions(
+                starting_at=STARTING_AT, ending_before=ENDING_BEFORE, external_id=EXTERNAL_ID, cursor="s2", limit=1,
+            ),
+            "/api/platform/v1/usage/sessions",
+            {**RANGE, "external_id": EXTERNAL_ID, "cursor": "s2", "limit": "1"},
+            SESSION_USAGE,
+            SessionUsagePage,
+        ),
+        (
+            lambda p: p.usage.list_session_charges(SESSION_ID),
+            f"/api/platform/v1/usage/sessions/{SESSION_ID}/charges", {}, CHARGES, SessionChargesPage,
+        ),
+        (
+            lambda p: p.usage.list_session_charges(
+                int(SESSION_ID), starting_at=STARTING_AT, ending_before=ENDING_BEFORE, cursor="charge-page-2", limit=20,
+            ),
+            f"/api/platform/v1/usage/sessions/{SESSION_ID}/charges",
+            {**RANGE, "cursor": "charge-page-2", "limit": "20"},
+            CHARGES,
+            SessionChargesPage,
+        ),
+    ],
+)
+async def test_reporting_reads_act_as_the_partner_and_return_typed_pages(sync, read, path, query, data, model):
+    seen = []
+    result = await _read_reports(sync, _respond(seen, data), read)
+
+    assert isinstance(result, model)
+    assert result == model.model_validate(data)
+    [request] = seen
+    assert request.method == "GET"
+    assert request.url.path == path
+    assert dict(request.url.params) == query
+    assert request.headers["Authorization"] == f"Bearer {API_KEY}"
+    assert MANAGED_USER_HEADER not in request.headers
+
+
+def test_reporting_models_keep_wire_values_and_nulls():
+    quotas = Quotas.model_validate(QUOTAS)
+    assert (quotas.managed_users.used, quotas.managed_users.limit) == (37, 50)
+    assert quotas.monthly_credits.period_end == "2026-12-01T00:00:00Z"
+    assert Decimal(quotas.monthly_credits.limit) - Decimal(quotas.monthly_credits.used) == Decimal("317659.50")
+
+    assert CreditBalance.model_validate(BALANCE).credits_outstanding == "-249.50"
+
+    payment, reversal = BalanceTransactionsPage.model_validate(BALANCE_TRANSACTIONS).balance_transactions
+    assert payment.payment is not None
+    assert (payment.payment.amount, payment.payment.reference, payment.description) == ("17000.00", None, None)
+    assert (reversal.payment, reversal.reversed_transaction_id) == (None, "10")
+    unknown = {**BALANCE_TRANSACTIONS["balance_transactions"][1], "type": "adjustment"}
+    assert BalanceTransactionsPage.model_validate(
+        {"balance_transactions": [unknown], "next_cursor": None},
+    ).balance_transactions[0].type == "adjustment"
+
+    sessions = SessionUsagePage.model_validate(SESSION_USAGE)
+    assert sessions.next_cursor is None
+    assert [row.session_id for row in sessions.sessions] == [SESSION_ID, None]
+    assert sessions.sessions[0].managed_user.id == PINE_USER_ID
+    assert sessions.sessions[0].managed_user.external_id == EXTERNAL_ID
+
+    charges = SessionChargesPage.model_validate(CHARGES)
+    assert charges.next_cursor == "charge-page-2"
+    assert [charge.group_id for charge in charges.charges] == ["4f1c2a9e", None]
+    assert charges.charges[0].charged_at == "2026-11-20T08:15:30Z"
+
+
+NAIVE = datetime(2026, 11, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda p: p.billing.list_balance_transactions(starting_at=STARTING_AT),
+        lambda p: p.billing.list_balance_transactions(ending_before=ENDING_BEFORE),
+        lambda p: p.billing.list_balance_transactions(starting_at=NAIVE, ending_before=ENDING_BEFORE),
+        lambda p: p.billing.list_balance_transactions(starting_at="2026-11-01T00:00:00Z", ending_before=ENDING_BEFORE),
+        lambda p: p.billing.list_balance_transactions(limit=0),
+        lambda p: p.billing.list_balance_transactions(limit=101),
+        lambda p: p.billing.list_balance_transactions(limit=True),
+        lambda p: p.billing.list_balance_transactions(limit="20"),
+        lambda p: p.billing.list_balance_transactions(cursor=""),
+        lambda p: p.billing.list_balance_transactions(cursor=7),
+        lambda p: p.usage.get(starting_at=None, ending_before=None),
+        lambda p: p.usage.get(starting_at=STARTING_AT, ending_before=None),
+        lambda p: p.usage.get(starting_at=STARTING_AT, ending_before=NAIVE),
+        lambda p: p.usage.list_sessions(starting_at=None, ending_before=None),
+        lambda p: p.usage.list_sessions(starting_at=STARTING_AT, ending_before=ENDING_BEFORE, external_id="a/b"),
+        lambda p: p.usage.list_sessions(starting_at=STARTING_AT, ending_before=ENDING_BEFORE, limit=-1),
+        lambda p: p.usage.list_session_charges("abc"),
+        lambda p: p.usage.list_session_charges("0"),
+        lambda p: p.usage.list_session_charges(True),
+        lambda p: p.usage.list_session_charges(SESSION_ID, starting_at=STARTING_AT),
+        lambda p: p.usage.list_session_charges(SESSION_ID, starting_at=NAIVE, ending_before=ENDING_BEFORE),
+    ],
+)
+async def test_invalid_reporting_arguments_are_rejected_before_any_request(sync, read):
+    seen = []
+    with pytest.raises(ValueError) as excinfo:
+        await _read_reports(sync, _respond(seen), read)
+    message = str(excinfo.value)
+    assert "2026" not in message
+    assert "a/b" not in message
+    assert "abc" not in message
+    assert seen == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize(
+    ("read", "status", "code"),
+    [
+        (lambda p: p.usage.list_session_charges(SESSION_ID), 404, "platform_session_not_found"),
+        (lambda p: p.usage.get(starting_at=STARTING_AT, ending_before=ENDING_BEFORE), 429, "too_many_requests"),
+        (lambda p: p.quotas.get(), 403, "platform_access_suspended"),
+        (lambda p: p.billing.list_balance_transactions(cursor="foreign"), 400, "invalid_request"),
+        (lambda p: p.billing.get_balance(), 401, "unauthorized"),
+        (lambda p: p.usage.list_sessions(starting_at=STARTING_AT, ending_before=ENDING_BEFORE), 500, "server_internal_error"),
+    ],
+)
+async def test_reporting_failures_keep_code_and_status_without_upstream_body(sync, read, status, code):
+    seen = []
+    with pytest.raises(PlatformError) as excinfo:
+        await _read_reports(sync, _respond(seen, status=status, code=code), read)
+
+    assert (excinfo.value.code, excinfo.value.status_code) == (code, status)
+    assert excinfo.value.__cause__ is None
+    _assert_no_secrets(str(excinfo.value))
+    assert len(seen) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize(
+    ("read", "data"),
+    [
+        (lambda p: p.quotas.get(), {**QUOTAS, "monthly_credits": None}),
+        (lambda p: p.billing.get_balance(), {**BALANCE, "credits_used": 1250.5}),
+        (lambda p: p.billing.list_balance_transactions(), {"balance_transactions": []}),
+        (lambda p: p.usage.get(starting_at=STARTING_AT, ending_before=ENDING_BEFORE), ["not", "an", "object"]),
+        (
+            lambda p: p.usage.list_sessions(starting_at=STARTING_AT, ending_before=ENDING_BEFORE),
+            {"sessions": [{"session_id": SESSION_ID}], "next_cursor": None},
+        ),
+        (lambda p: p.usage.list_session_charges(SESSION_ID), {"charges": None, "next_cursor": None}),
+    ],
+)
+async def test_invalid_reporting_responses_raise_platform_error(sync, read, data):
+    with pytest.raises(PlatformError) as excinfo:
+        await _read_reports(sync, _respond([], data), read)
+    assert excinfo.value.code == "invalid_response"
+    assert excinfo.value.__cause__ is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync", [False, True])
+async def test_reporting_reads_need_a_key_client(sync):
+    seen = []
+    with pytest.raises(ValueError, match="needs a client built with api_key"):
+        await _read_reports(sync, _respond(seen, QUOTAS), lambda p: p.quotas.get(), access_token="user-token")
+    assert seen == []
