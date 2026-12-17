@@ -489,7 +489,7 @@ are in [Act for a managed user](http-api.md#act-for-a-managed-user),
 | Method | Returns |
 |---|---|
 | `sessions.get_config(session_id)` | `SessionConfig` |
-| `sessions.update_config(session_id, *, caller_id=None, ai_disclosure=None, recording_disclosure=None, call_artifacts=None)` | `SessionConfig` after the change |
+| `sessions.update_config(session_id, *, caller_id=None, ai_disclosure=None, recording_disclosure=None, call_artifacts=<not passed>)` | `SessionConfig` after the change. Leave `call_artifacts` out to keep recording as it is; `call_artifacts=None` stops it. |
 
 What each setting does, who may use it, its defaults and the errors are in
 [Session settings](http-api.md#session-settings).

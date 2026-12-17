@@ -59,7 +59,13 @@ def read_exact(src: BinaryIO, n: int) -> bytes:
 def decrypt_file(
     src: BinaryIO, dst: BinaryIO, private_key, *, call_id: str, variant: str, public_key_sha256: str,
 ) -> None:
-    """Decrypts one file of the call and variant it must belong to, with the key the call names."""
+    """Decrypts one file of the call and variant it must belong to, with the key the call names.
+
+    Check the download against the file's sha256 in the call first: the
+    header does not tell an audio from a transcript of the same variant.
+    Segments are written to dst as they decrypt, so make dst a buffer and use
+    it only once the whole file has decrypted.
+    """
     (header_len,) = struct.unpack(">I", read_exact(src, 4))
     header_bytes = read_exact(src, header_len)
     header = json.loads(header_bytes)

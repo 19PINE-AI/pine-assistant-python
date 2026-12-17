@@ -136,6 +136,7 @@ STORED_CONFIG = {
         {**RECORDING, "encryption": {"key_id": KEY_ID}},
     ),
     (CallArtifacts(files=["transcript"], variants=["redacted"]), {"files": ["transcript"], "variants": ["redacted"]}),
+    ({"files": ("audio",), "variants": ("redacted",)}, {"files": ["audio"], "variants": ["redacted"]}),
 ])
 async def test_recording_update_sends_the_settings_as_the_managed_user(sync, call_artifacts, sent):
     recorder = Recorder(httpx.Response(200, json=success(STORED_CONFIG)))

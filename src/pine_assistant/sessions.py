@@ -77,7 +77,7 @@ def _recording_disclosure(recording_disclosure: RecordingDisclosure) -> Recordin
 
 
 def _choices(values: Any, allowed: tuple[str, ...], field: str) -> list[str]:
-    if not isinstance(values, list) or not values or not all(value in allowed for value in values):
+    if not isinstance(values, (list, tuple)) or not values or not all(value in allowed for value in values):
         raise ValueError(f"{field} must be a non-empty list of " + " and ".join(f'"{value}"' for value in allowed))
     return list(values)
 
