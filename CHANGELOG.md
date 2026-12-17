@@ -5,10 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.5.0rc5] - 2026-12-18
 
 ### New
 
+- **Record a managed user's calls.** `sessions.update_config()` takes
+  `recording_disclosure` and `call_artifacts`, and `SessionConfig` has both.
+  `platform.encryption_keys` registers, lists, gets and deletes the public
+  keys that encrypt the files. `phone_calls.list()`, `get()` and `delete()`
+  read the call history, with each call's files per variant, `end_reason`,
+  `from_number` and `to_number`. `update_config(call_artifacts=None)` stops
+  recording; leaving the argument out keeps it. A `session:tool_status` card
+  has `direction` and `artifacts`. On both async and sync clients; requires a
+  server with Platform API call recording. See docs/http-api.md.
+- **Decrypt call files.** docs/http-api.md describes the encrypted file
+  format, and examples/decrypt_call_file.py downloads and decrypts a call's
+  files with `cryptography`. The SDK itself does not decrypt.
 - **Read quotas, balance and credit usage.** A partner client calls
   `platform.quotas.get()`, `platform.billing.get_balance()`,
   `list_balance_transactions()`, `platform.usage.get()`, `list_sessions()` and

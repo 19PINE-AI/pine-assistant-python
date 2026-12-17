@@ -7,6 +7,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from pine_assistant.models.phone_call import PhoneCallVariant
+
 
 class Achievement(BaseModel):
     id: str = ""
@@ -60,6 +62,16 @@ class ToolStatusSummary(BaseModel):
     credits_consumed: int | None = None
 
 
+class ToolStatusArtifacts(BaseModel):
+    """The statuses of a recorded call's files, per variant, as in :class:`PhoneCallArtifacts`.
+
+    Once no file is pending, get the call with ``phone_calls.get(operation_id)``
+    for the URLs and the transcript.
+    """
+    redacted: PhoneCallVariant | None = None
+    unredacted: PhoneCallVariant | None = None
+
+
 class ToolStatusData(BaseModel):
     """`session:tool_status` payload — the record of one asynchronous operation.
 
@@ -78,6 +90,8 @@ class ToolStatusData(BaseModel):
     start_time: str | None = None
     status: str | None = None
     summary: ToolStatusSummary | None = None
+    direction: str | None = None
+    artifacts: ToolStatusArtifacts | None = None
 
 
 class ToolCallHistoryEntry(BaseModel):

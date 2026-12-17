@@ -20,12 +20,14 @@ from pine_assistant.models.platform import (
     BalanceTransactionsPage,
     CreditBalance,
     CreditUsage,
+    EncryptionKey,
+    EncryptionKeyList,
     ManagedUser,
     Quotas,
     SessionChargesPage,
     SessionUsagePage,
 )
-from pine_assistant.sessions import _page_limit
+from pine_assistant.sessions import _decimal_id, _is_canonical_id, _page_limit
 from pine_assistant.transport.http import HttpClient, SyncHttpClient
 
 _Model = TypeVar("_Model", bound=BaseModel)
@@ -36,10 +38,9 @@ _MANAGED_USERS = "/platform/v1/managed-users"
 _QUOTAS = "/platform/v1/quotas"
 _BALANCE = "/platform/v1/billing/balance"
 _BALANCE_TRANSACTIONS = "/platform/v1/billing/balance-transactions"
+_ENCRYPTION_KEYS = "/platform/v1/encryption-keys"
 _USAGE = "/platform/v1/usage"
 _SESSION_USAGE = "/platform/v1/usage/sessions"
-_USER_ID = re.compile(r"[1-9][0-9]{0,18}")
-_MAX_USER_ID = 9223372036854775807
 
 
 def validate_external_id(value: str, field: str = "external_id") -> str:
@@ -49,10 +50,6 @@ def validate_external_id(value: str, field: str = "external_id") -> str:
             f"{field} must be 1-128 letters, digits, '.', '_', ':', '|' or '-' and must not start with '.'"
         )
     return value
-
-
-def _is_canonical_id(value: object) -> bool:
-    return isinstance(value, str) and _USER_ID.fullmatch(value) is not None and int(value) <= _MAX_USER_ID
 
 
 def validate_user_id(value: str, field: str = "user_id") -> str:
@@ -66,14 +63,17 @@ def validate_user_id(value: str, field: str = "user_id") -> str:
 
 
 def _session_id(value: str | int) -> str:
-    if isinstance(value, int) and not isinstance(value, bool):
-        value = str(value)
-    if not isinstance(value, str) or not _is_canonical_id(value):
-        raise ValueError(
-            "session_id must be a decimal session ID from 1 to 9223372036854775807, "
-            "with no sign, spaces or leading zeros"
-        )
-    return value
+    return _decimal_id(value, "session_id")
+
+
+def _public_key(public_key: str) -> str:
+    if isinstance(public_key, str) and "PRIVATE KEY" in public_key:
+        raise ValueError("public_key holds a private key; send only the public key, and make a new key pair")
+    return public_key
+
+
+def _key_path(key_id: str | int) -> str:
+    return f"{_ENCRYPTION_KEYS}/{_decimal_id(key_id, 'key_id')}"
 
 
 def _assistant(assistant: dict[str, str]) -> dict[str, str]:
@@ -444,6 +444,70 @@ class SyncUsageAPI:
         return _sync_read(self._http, path, SessionChargesPage, "session charges response", params)
 
 
+class EncryptionKeysAPI:
+    def __init__(self, http: HttpClient):
+        self._http = http
+
+    async def create(self, *, name: str, public_key: str) -> EncryptionKey:
+        """Register a public key to encrypt call files with, or return it when it is registered already.
+
+        ``public_key`` is a PEM public key (``BEGIN PUBLIC KEY``) holding an
+        RSA key of 3072 or 4096 bits; never send the private key. A partner
+        has at most 3 keys. Registering a key changes no session: a session
+        uses it once its ``call_artifacts`` names its ``id``.
+        """
+        try:
+            payload = await self._http.post(
+                _ENCRYPTION_KEYS, {"name": name, "public_key": _public_key(public_key)}, as_partner=True,
+            )
+        except PineAIError as exc:
+            raise _platform_failure(exc) from None
+        return _parse(EncryptionKey, payload, "encryption key")
+
+    async def list(self) -> EncryptionKeyList:
+        """Return the partner's keys, newest first, without the deleted ones."""
+        return await _read(self._http, _ENCRYPTION_KEYS, EncryptionKeyList, "encryption key list")
+
+    async def get(self, key_id: str | int) -> EncryptionKey:
+        """Return one key, a deleted one too, so the key a call names can be looked up."""
+        return await _read(self._http, _key_path(key_id), EncryptionKey, "encryption key")
+
+    async def delete(self, key_id: str | int) -> None:
+        """Delete a key for good; it cannot be registered again. See docs/http-api.md before you delete one."""
+        path = _key_path(key_id)
+        try:
+            await self._http.delete(path, as_partner=True)
+        except PineAIError as exc:
+            raise _platform_failure(exc) from None
+
+
+class SyncEncryptionKeysAPI:
+    def __init__(self, http: SyncHttpClient):
+        self._http = http
+
+    def create(self, *, name: str, public_key: str) -> EncryptionKey:
+        try:
+            payload = self._http.post(
+                _ENCRYPTION_KEYS, {"name": name, "public_key": _public_key(public_key)}, as_partner=True,
+            )
+        except PineAIError as exc:
+            raise _platform_failure(exc) from None
+        return _parse(EncryptionKey, payload, "encryption key")
+
+    def list(self) -> EncryptionKeyList:
+        return _sync_read(self._http, _ENCRYPTION_KEYS, EncryptionKeyList, "encryption key list")
+
+    def get(self, key_id: str | int) -> EncryptionKey:
+        return _sync_read(self._http, _key_path(key_id), EncryptionKey, "encryption key")
+
+    def delete(self, key_id: str | int) -> None:
+        path = _key_path(key_id)
+        try:
+            self._http.delete(path, as_partner=True)
+        except PineAIError as exc:
+            raise _platform_failure(exc) from None
+
+
 class PlatformAPI:
     """Platform API resources for a client built with ``api_key``."""
 
@@ -452,6 +516,7 @@ class PlatformAPI:
         self.quotas = QuotasAPI(http)
         self.billing = BillingAPI(http)
         self.usage = UsageAPI(http)
+        self.encryption_keys = EncryptionKeysAPI(http)
 
 
 class SyncPlatformAPI:
@@ -460,3 +525,4 @@ class SyncPlatformAPI:
         self.quotas = SyncQuotasAPI(http)
         self.billing = SyncBillingAPI(http)
         self.usage = SyncUsageAPI(http)
+        self.encryption_keys = SyncEncryptionKeysAPI(http)

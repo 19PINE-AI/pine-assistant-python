@@ -180,9 +180,9 @@ steps:
    its `id`.
 3. [Act for the managed user](#act-for-a-managed-user) with the key and that
    `id`.
-4. Create a session. If you need them, set `caller_id`, `ai_disclosure` and
-   `recording_disclosure` before the first message; see
-   [Session settings](#session-settings). Then send the user's request. The
+4. Create a session. If you need them, set `caller_id`, `ai_disclosure`,
+   `recording_disclosure` and `call_artifacts` before the first message; see
+   [Session settings](#session-settings) and [Call recording](#call-recording). Then send the user's request. The
    task then starts on its own; see [How a task runs](#how-a-task-runs).
 5. Follow the task on Socket.IO or over HTTP; see
    [Talk with the agent](#talk-with-the-agent) and
@@ -384,8 +384,8 @@ this message already uses them.
 
 | Request | What it does | SDK |
 |---|---|---|
-| `GET /v2/sessions/{id}/config` | Returns session config with the effective `ai_disclosure` value. | `sessions.get_config()` |
-| `PUT /v2/sessions/{id}/config` | Updates supplied session settings. See [Caller ID](#caller-id), [AI disclosure](#ai-disclosure) and [Recording disclosure](#recording-disclosure). | `sessions.update_config()` |
+| `GET /v2/sessions/{id}/config` | Returns session config with the effective `ai_disclosure` and `recording_disclosure` values, and `call_artifacts`. | `sessions.get_config()` |
+| `PUT /v2/sessions/{id}/config` | Updates supplied session settings. See [Caller ID](#caller-id), [AI disclosure](#ai-disclosure), [Recording disclosure](#recording-disclosure) and [Call recording](#call-recording). | `sessions.update_config()` |
 
 #### Caller ID
 
@@ -447,7 +447,189 @@ a switch that turns recording on or off:
 
 It defaults to `"disabled"` for all users, and either value may be set.
 Omitted fields stay unchanged; `null` is invalid. A call already placed keeps
-the setting it had when it was created.
+the setting it had when it was created. To record calls, it must be
+`"proactive"`; see [Call recording](#call-recording).
+
+### Call recording
+
+Pine can record the calls that the agent places for a managed user, and keep
+the audio and the transcript for 30 days. Nothing is recorded until you turn
+it on for a session.
+
+#### Turn recording on
+
+Send `call_artifacts` with `recording_disclosure` set to `"proactive"`:
+
+```json
+PUT /v2/sessions/{id}/config
+{
+  "recording_disclosure": "proactive",
+  "call_artifacts": {
+    "files": ["audio", "transcript"],
+    "variants": ["redacted"],
+    "encryption": {"key_id": "700000000000000001"}
+  }
+}
+```
+
+| Member | Meaning |
+|---|---|
+| `files` | Required. `"audio"`, `"transcript"` or both. |
+| `variants` | Required. `"redacted"`: sensitive values are silent in the audio and placeholders such as `{{account_pin_001}}` in the transcript. `"unredacted"`: the call as spoken. |
+| `encryption` | Optional. `key_id` names one of your [encryption keys](#encryption-keys). Pine then encrypts every file of the call, of both variants. Left out or `null`, the files are not encrypted. |
+
+- The object replaces the stored one whole: a request without `encryption`
+  turns encryption off. Omit `call_artifacts` to keep it; send `null` to stop
+  recording.
+- The agent records the calls it places from then on, and a task it proposes
+  in the session inherits the setting. A call already placed keeps its
+  setting.
+- `GET` returns `call_artifacts`, with `encryption` `null` when the files are
+  not encrypted.
+- An unredacted file can hold card security codes, which PCI DSS does not
+  allow to be kept after authorization, even encrypted.
+
+| Status | Code | Cause |
+|---|---|---|
+| 400 | `call_recording_requires_disclosure` | The request would leave `call_artifacts` set while `recording_disclosure` is not `"proactive"`. |
+| 400 | `encryption_required` | `"unredacted"` without `encryption`. |
+| 400 | `encryption_key_not_found` | You have no key with this `key_id`, or you deleted it. |
+| 403 | `feature_disabled` | Call recording is not available for integrations in this environment. |
+
+#### Encryption keys
+
+Register an RSA public key, then name its `id` in a session's
+`call_artifacts.encryption` to encrypt every file of that session's calls.
+Registering a key alone encrypts nothing. Only you hold
+the private key: Pine cannot decrypt the files, nor recover them when you lose
+the private key. Send only `Authorization: Bearer <key>`, as for
+`/platform/v1/managed-users`.
+
+| Request | What it does | SDK |
+|---|---|---|
+| `POST /platform/v1/encryption-keys` | Registers `{"name", "public_key"}`. Answers 201, or 200 with the registered key when you register the same key again. | `platform.encryption_keys.create()` |
+| `GET /platform/v1/encryption-keys` | Lists your keys, newest first, without the deleted ones. | `platform.encryption_keys.list()` |
+| `GET /platform/v1/encryption-keys/{key_id}` | Returns one key, a deleted one too. | `platform.encryption_keys.get()` |
+| `DELETE /platform/v1/encryption-keys/{key_id}` | Deletes the key for good. Answers 204, also for a key deleted before. | `platform.encryption_keys.delete()` |
+
+Make a key pair, and register `public.pem`; never send the private key:
+
+```
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out private.pem
+openssl pkey -in private.pem -pubout -out public.pem
+```
+
+- The key must be a PEM public key (`BEGIN PUBLIC KEY`) holding an RSA key of
+  3072 or 4096 bits. You have at most 3 keys, deleted ones not counted.
+- To replace a key, register the new one, set it on your sessions, then
+  delete the old one.
+- Deleting a key does not reach the sessions that are working: they can go on
+  recording with it until their next message or config update. Before you
+  delete a key, or right after when it leaked, send each session that uses it
+  another key, or `call_artifacts` `null`. After that, a session that still
+  names the deleted key places calls without recording them: Pine never
+  falls back to files in clear.
+- Keep each private key until the last call that it encrypted has passed
+  `files_expire_at`.
+
+| Status | Code | Cause |
+|---|---|---|
+| 400 | `invalid_encryption_public_key` | The key is not one PEM public key holding an RSA key of 3072 or 4096 bits. If you sent a private key, make a new key pair. |
+| 404 | `encryption_key_not_found` | You have no key with this `key_id`. |
+| 409 | `encryption_key_deleted` | The key was deleted and cannot be registered again. |
+| 409 | `encryption_key_limit_reached` | You have 3 keys already. |
+
+#### Read the calls
+
+Read a managed user's calls as the managed user, with your key and
+`Pine-Managed-User-Id`; see [Act for a managed user](#act-for-a-managed-user).
+
+| Request | What it does | SDK |
+|---|---|---|
+| `GET /v2/phone-calls` | One page of calls, recorded or not, newest started first, without URLs. Filters: `session_id`, `started_after` (inclusive), `started_before` (exclusive); `limit` 1-100, default 20. Pass `next_cursor` back as `cursor` with the same filters. | `phone_calls.list()` |
+| `GET /v2/phone-calls/{call_id}` | One call, with a signed `url` for each ready file and the `content` of a ready transcript that is not encrypted. | `phone_calls.get()` |
+| `DELETE /v2/phone-calls/{call_id}` | Deletes the call and its files. | `phone_calls.delete()` |
+
+`call_id` is the `operation_id` of the call's `session:tool_status` card. The
+card has the statuses of the files under `artifacts`, as the call has; get
+the call once no file is `pending`.
+
+A call has its files under `artifacts`, which is absent when the call was not
+recorded:
+
+| Member | Meaning |
+|---|---|
+| `files_expire_at` | When the files can no longer be read. The call stays listed. |
+| `urls_expire_at` | When the signed URLs of this response stop working. Get the call again for new ones. |
+| `encryption` | `key_id` and `public_key_sha256` of the key that encrypted every file. Absent when the files are not encrypted. |
+| `redacted`, `unredacted` | The files of each variant asked for: `audio` and `transcript`, and in `redacted`, `redaction_status`: `ok`, or `degraded` when some sensitive values may remain. |
+
+Each file has a `status`: `pending`, `ready`, `failed` with an `error`,
+`expired` once `files_expire_at` has passed, or `none` when the call was not
+answered or nobody spoke. More values may be added. A ready file also has
+`sha256` and `size_bytes` of the file as stored. An encrypted file has a `url`
+alone, transcripts too: check the download against `sha256` before you
+decrypt it, as anyone with the public key can make a file that decrypts.
+
+Other members of a call: `direction`, `status`, `duration_seconds`,
+`summary`, `counterpart_name`, `started_at`, `dialed_at`, `answered_at`,
+`ended_at` and `end_reason`, such as `remote_hangup`, `dial_no_answer` or
+`dial_busy`. Only the other party's number is known, in E.164: `to_number` of
+an outbound call, `from_number` of an inbound one, absent when the caller
+withheld it. An unknown call, or one deleted before, answers 404
+`phone_call_not_found`.
+
+#### Decrypt a file
+
+An encrypted file holds what you need, with your private key, to decrypt it,
+and nothing secret. [examples/decrypt_call_file.py](../examples/decrypt_call_file.py)
+downloads and decrypts the files of a call with the `cryptography` package.
+
+**Layout.** A 4-byte big-endian header length, the header as UTF-8 JSON, then
+the encrypted content:
+
+```json
+{
+  "format": "artifact-encryption/v1",
+  "key_algorithm": "RSA_OAEP_SHA256",
+  "content_algorithm": "AES256_GCM_HKDF_1MB",
+  "public_key_sha256": "<lowercase hex>",
+  "encrypted_key": "<standard base64>",
+  "call_id": "<call id>",
+  "variant": "unredacted",
+  "name": "<file name>"
+}
+```
+
+| Member | Meaning |
+|---|---|
+| `format` | The format's version. Refuse a version you do not know. |
+| `key_algorithm` | `RSA_OAEP_SHA256`: RSA-OAEP with SHA-256 as both the hash and the MGF1 hash, and an empty label. |
+| `content_algorithm` | `AES256_GCM_HKDF_1MB`: Tink's streaming AEAD AES-GCM-HKDF, with HKDF-SHA256, a 32-byte derived key and 1 MiB ciphertext segments. |
+| `public_key_sha256` | The key that encrypted the file, as in the call's `encryption`. |
+| `encrypted_key` | The file's own 32-byte data key, encrypted with your public key. |
+| `call_id`, `variant`, `name` | The call, the variant and the file name. |
+
+**To decrypt a file:**
+
+1. Check the download against the file's `sha256` in the call. Anyone with
+   your public key can make a file that decrypts.
+2. Read the header. Refuse a `format` other than `artifact-encryption/v1`,
+   and a `call_id` or `variant` other than those of the call and variant
+   where you found the file.
+3. Pick the private key that `public_key_sha256` names, and decrypt
+   `encrypted_key` with it: RSA-OAEP, SHA-256 and MGF1-SHA-256, empty label.
+   Set both hashes: some libraries default to SHA-1.
+4. Decrypt the rest as Tink's AES-GCM-HKDF streaming ciphertext with that data
+   key, HKDF-SHA256, a 32-byte derived key and 1 MiB segments, and the exact
+   header bytes as the associated data. A segment that fails ends the file:
+   use the content only when the whole file decrypts.
+
+The private key can stay in a key management service that decrypts RSA-OAEP
+with SHA-256, such as a Cloud KMS key of algorithm
+`RSA_DECRYPT_OAEP_3072_SHA256` or an AWS KMS RSA key with
+`RSAES_OAEP_SHA_256`. The service decrypts `encrypted_key`, and you decrypt
+the content locally with the data key.
 
 ### Limits and production
 

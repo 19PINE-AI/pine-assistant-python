@@ -20,6 +20,14 @@ from pine_assistant.models.events import (
     S2CEvent,
     is_supported_event,
 )
+from pine_assistant.models.phone_call import (
+    PhoneCall,
+    PhoneCallArtifacts,
+    PhoneCallEncryption,
+    PhoneCallFile,
+    PhoneCallPage,
+    PhoneCallVariant,
+)
 from pine_assistant.models.platform import (
     BalanceTransaction,
     BalanceTransactionPayment,
@@ -27,6 +35,8 @@ from pine_assistant.models.platform import (
     CountQuota,
     CreditBalance,
     CreditUsage,
+    EncryptionKey,
+    EncryptionKeyList,
     ManagedUser,
     ManagedUserAssistant,
     ManagedUserReference,
@@ -39,7 +49,10 @@ from pine_assistant.models.platform import (
 )
 from pine_assistant.models.session import (
     AIDisclosure,
+    CallArtifacts,
+    CallArtifactsEncryption,
     CallerID,
+    RecordingDisclosure,
     SessionConfig,
     SessionHistoryMessage,
     SessionHistoryPage,
@@ -51,12 +64,15 @@ from pine_assistant.models.session import (
     SessionOutcomesPage,
 )
 from pine_assistant.models.settings import AssistantIdentity, AssistantIdentityCatalog
+from pine_assistant.phone_calls import PhoneCallsAPI, SyncPhoneCallsAPI
 from pine_assistant.platform_api import (
     BillingAPI,
+    EncryptionKeysAPI,
     ManagedUsersAPI,
     PlatformAPI,
     QuotasAPI,
     SyncBillingAPI,
+    SyncEncryptionKeysAPI,
     SyncManagedUsersAPI,
     SyncPlatformAPI,
     SyncQuotasAPI,
@@ -69,7 +85,7 @@ from pine_assistant.sessions import SessionsAPI, SyncSessionsAPI, validate_clien
 from pine_assistant.settings import SettingsAPI, SyncSettingsAPI
 from pine_assistant.transport.http import API_KEY_PREFIXES, MANAGED_USER_HEADER
 
-__version__ = "0.5.0rc4"
+__version__ = "0.5.0rc5"
 __all__ = [
     "PineAI",
     "AsyncPineAI",
@@ -77,6 +93,8 @@ __all__ = [
     "SyncAuth",
     "SessionsAPI",
     "SyncSessionsAPI",
+    "PhoneCallsAPI",
+    "SyncPhoneCallsAPI",
     "SettingsAPI",
     "SyncSettingsAPI",
     "PlatformAPI",
@@ -89,6 +107,10 @@ __all__ = [
     "SyncBillingAPI",
     "UsageAPI",
     "SyncUsageAPI",
+    "EncryptionKeysAPI",
+    "SyncEncryptionKeysAPI",
+    "EncryptionKey",
+    "EncryptionKeyList",
     "ManagedUser",
     "ManagedUserAssistant",
     "ManagedUserReference",
@@ -118,6 +140,15 @@ __all__ = [
     "SessionConfig",
     "CallerID",
     "AIDisclosure",
+    "RecordingDisclosure",
+    "CallArtifacts",
+    "CallArtifactsEncryption",
+    "PhoneCall",
+    "PhoneCallArtifacts",
+    "PhoneCallEncryption",
+    "PhoneCallFile",
+    "PhoneCallPage",
+    "PhoneCallVariant",
     "SessionHistoryMessage",
     "SessionHistoryPage",
     "SessionListResponse",
