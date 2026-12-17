@@ -6,14 +6,18 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Any, get_args
+from enum import Enum
+from typing import Any, Literal, get_args
 
 from pydantic import ValidationError
 
 from pine_assistant.errors import PineAIError, SessionError
 from pine_assistant.models.session import (
     AIDisclosure,
+    CallArtifacts,
+    CallArtifactsEncryption,
     CallerID,
+    RecordingDisclosure,
     SessionConfig,
     SessionHistoryPage,
     SessionInfo,
@@ -23,6 +27,11 @@ from pine_assistant.models.session import (
 )
 from pine_assistant.transport.http import HttpClient, SyncHttpClient
 
+_CALL_ARTIFACTS_KEYS = frozenset({"files", "variants", "encryption"})
+_CALL_ARTIFACT_FILES = ("audio", "transcript")
+_CALL_ARTIFACT_VARIANTS = ("redacted", "unredacted")
+_DECIMAL_ID = re.compile(r"[1-9][0-9]{0,18}")
+_MAX_DECIMAL_ID = 9223372036854775807
 _CLIENT_NOW_DATE = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)")
 
 
@@ -61,12 +70,93 @@ def _ai_disclosure(ai_disclosure: AIDisclosure) -> AIDisclosure:
     return ai_disclosure
 
 
-def _config_update(caller_id: CallerID | None, ai_disclosure: AIDisclosure | None) -> dict[str, Any]:
+def _recording_disclosure(recording_disclosure: RecordingDisclosure) -> RecordingDisclosure:
+    if recording_disclosure not in get_args(RecordingDisclosure):
+        raise ValueError('recording_disclosure must be "disabled" or "proactive"')
+    return recording_disclosure
+
+
+def _choices(values: Any, allowed: tuple[str, ...], field: str) -> list[str]:
+    if not isinstance(values, list) or not values or not all(value in allowed for value in values):
+        raise ValueError(f"{field} must be a non-empty list of " + " and ".join(f'"{value}"' for value in allowed))
+    return list(values)
+
+
+class _Unset(Enum):
+    UNSET = "UNSET"
+
+
+_UNSET = _Unset.UNSET
+
+
+def _is_canonical_id(value: object) -> bool:
+    return isinstance(value, str) and _DECIMAL_ID.fullmatch(value) is not None and int(value) <= _MAX_DECIMAL_ID
+
+
+def _decimal_id(value: str | int, field: str) -> str:
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)
+    if not isinstance(value, str) or not _is_canonical_id(value):
+        raise ValueError(
+            f"{field} must be a decimal ID from 1 to 9223372036854775807, with no sign, spaces or leading zeros"
+        )
+    return value
+
+
+def _encryption(encryption: Any) -> dict[str, str] | None:
+    if encryption is None:
+        return None
+    if isinstance(encryption, CallArtifactsEncryption):
+        if encryption.model_extra:
+            raise ValueError("encryption has unknown members; it takes only key_id")
+        encryption = {"key_id": encryption.key_id}
+    if not isinstance(encryption, dict) or encryption.keys() != {"key_id"}:
+        raise ValueError("encryption must be a dict with only key_id, or None")
+    return {"key_id": _decimal_id(encryption["key_id"], "key_id")}
+
+
+def _call_artifacts(call_artifacts: CallArtifacts | dict[str, Any]) -> dict[str, Any]:
+    if isinstance(call_artifacts, CallArtifacts):
+        if call_artifacts.model_extra:
+            raise ValueError("call_artifacts has unknown members; it takes files, variants and encryption")
+        call_artifacts = {
+            "files": call_artifacts.files,
+            "variants": call_artifacts.variants,
+            "encryption": call_artifacts.encryption,
+        }
+    if (
+        not isinstance(call_artifacts, dict)
+        or not call_artifacts.keys() <= _CALL_ARTIFACTS_KEYS
+        or not {"files", "variants"} <= call_artifacts.keys()
+    ):
+        raise ValueError("call_artifacts must be a dict with files and variants, and optionally encryption")
+    body: dict[str, Any] = {
+        "files": _choices(call_artifacts["files"], _CALL_ARTIFACT_FILES, "files"),
+        "variants": _choices(call_artifacts["variants"], _CALL_ARTIFACT_VARIANTS, "variants"),
+    }
+    encryption = _encryption(call_artifacts.get("encryption"))
+    if encryption is not None:
+        body["encryption"] = encryption
+    return body
+
+
+def _config_update(
+    caller_id: CallerID | None,
+    ai_disclosure: AIDisclosure | None,
+    recording_disclosure: RecordingDisclosure | None,
+    call_artifacts: CallArtifacts | dict[str, Any] | None | Literal[_Unset.UNSET],
+) -> dict[str, Any]:
     body: dict[str, Any] = {}
     if caller_id is not None:
         body["caller_id"] = _caller_id(caller_id)
     if ai_disclosure is not None:
         body["ai_disclosure"] = _ai_disclosure(ai_disclosure)
+    if recording_disclosure is not None:
+        body["recording_disclosure"] = _recording_disclosure(recording_disclosure)
+    if call_artifacts is None:
+        body["call_artifacts"] = None
+    elif call_artifacts is not _UNSET:
+        body["call_artifacts"] = _call_artifacts(call_artifacts)
     if not body:
         raise ValueError("provide at least one session config setting")
     return body
@@ -205,6 +295,8 @@ class SessionsAPI:
         *,
         caller_id: CallerID | None = None,
         ai_disclosure: AIDisclosure | None = None,
+        recording_disclosure: RecordingDisclosure | None = None,
+        call_artifacts: CallArtifacts | dict[str, Any] | None | Literal[_Unset.UNSET] = _UNSET,
     ) -> SessionConfig:
         """Update settings for the next calls the agent places in this session.
 
@@ -226,8 +318,19 @@ class SessionsAPI:
         ai_disclosure="disabled" for them with 400 ``invalid_request``; the
         server decides which modes a user may set. ai_disclosure="on_request"
         discloses AI identity only when asked.
+
+        recording_disclosure="proactive" makes the assistant say on each call
+        that it is recorded; it does not record. call_artifacts records the
+        calls the agent places from now on: ``{"files": ["audio",
+        "transcript"], "variants": ["redacted"]}``, with
+        ``"encryption": {"key_id": ...}`` to encrypt every file. It replaces
+        the stored value whole and needs recording_disclosure="proactive";
+        the server refuses ``"unredacted"`` without encryption. Read the calls
+        with ``phone_calls``. Unlike the other settings, ``call_artifacts=None``
+        is sent: it stops recording, as ``None`` in :class:`SessionConfig`
+        means; leave the argument out to keep the stored value.
         """
-        body = _config_update(caller_id, ai_disclosure)
+        body = _config_update(caller_id, ai_disclosure, recording_disclosure, call_artifacts)
         try:
             return _parse_session_config(await self._http.put(_config_path(session_id), body))
         except PineAIError as exc:
@@ -404,9 +507,11 @@ class SyncSessionsAPI:
         *,
         caller_id: CallerID | None = None,
         ai_disclosure: AIDisclosure | None = None,
+        recording_disclosure: RecordingDisclosure | None = None,
+        call_artifacts: CallArtifacts | dict[str, Any] | None | Literal[_Unset.UNSET] = _UNSET,
     ) -> SessionConfig:
         """Update next-call settings; see :meth:`SessionsAPI.update_config` for semantics."""
-        body = _config_update(caller_id, ai_disclosure)
+        body = _config_update(caller_id, ai_disclosure, recording_disclosure, call_artifacts)
         try:
             return _parse_session_config(self._http.put(_config_path(session_id), body))
         except PineAIError as exc:

@@ -489,7 +489,7 @@ are in [Act for a managed user](http-api.md#act-for-a-managed-user),
 | Method | Returns |
 |---|---|
 | `sessions.get_config(session_id)` | `SessionConfig` |
-| `sessions.update_config(session_id, *, caller_id=None, ai_disclosure=None)` | `SessionConfig` after the change |
+| `sessions.update_config(session_id, *, caller_id=None, ai_disclosure=None, recording_disclosure=None, call_artifacts=None)` | `SessionConfig` after the change |
 
 What each setting does, who may use it, its defaults and the errors are in
 [Session settings](http-api.md#session-settings).
@@ -506,7 +506,13 @@ What each setting does, who may use it, its defaults and the errors are in
   `None` when an older server omits it. It is read as a plain string, so a
   mode added later by the server still parses. The SDK does not choose product
   defaults locally.
-- `update_config()` does not set `recording_disclosure` yet.
+- `recording_disclosure` is `"proactive"` or `"disabled"`, typed by
+  `RecordingDisclosure`.
+- `call_artifacts` is a `CallArtifacts` or a dict with `files`, `variants`
+  and optionally `encryption`; see [Call recording](#call-recording). Unlike
+  the other settings, `call_artifacts=None` is sent and stops recording, as
+  `None` in `SessionConfig` means. Leave the argument out to keep the stored
+  value.
 - Both `AsyncPineAI` and `PineAI` support these settings. Errors are raised as
   `SessionError`. When unsure whether a change was saved, call `get_config()`.
 
@@ -517,6 +523,90 @@ config = await client.sessions.update_config(
     session["id"], ai_disclosure="on_request",
 )
 await client.sessions.send_message(session["id"], "Call the clinic to book a visit")
+```
+
+### Call recording
+
+What recording does, its rules and errors are in
+[Call recording](http-api.md#call-recording).
+
+| Method | Returns |
+|---|---|
+| `platform.encryption_keys.create(*, name, public_key)` | `EncryptionKey` |
+| `platform.encryption_keys.list()` | `EncryptionKeyList` |
+| `platform.encryption_keys.get(key_id)` | `EncryptionKey` |
+| `platform.encryption_keys.delete(key_id)` | `None` |
+| `phone_calls.list(*, session_id=None, started_after=None, started_before=None, cursor=None, limit=None)` | `PhoneCallPage` |
+| `phone_calls.get(call_id)` | `PhoneCall` |
+| `phone_calls.delete(call_id)` | `None` |
+
+- `encryption_keys` acts as the partner; `phone_calls` acts as the managed
+  user, with the client built with `api_key` and `user_id`.
+- `update_config()` checks the shape of `call_artifacts` before any request:
+  `files` and `variants` are non-empty lists of known values, no unknown
+  member is set, also on a `CallArtifacts`, and `key_id` is a decimal ID.
+  The server decides the rest, such as `"unredacted"` without encryption.
+- `encryption_keys.create()` refuses a `public_key` that holds a private key
+  before sending it.
+- The SDK does not download or decrypt files.
+  [examples/decrypt_call_file.py](../examples/decrypt_call_file.py) does both;
+  see [Decrypt a file](http-api.md#decrypt-a-file).
+- `PhoneCallFile` leaves `url` and `content` out of its `repr`, so that
+  logging a call does not log a signed URL or a transcript. They are still
+  attributes, and `model_dump()` has them.
+- `started_after` and `started_before` are timezone-aware datetimes, sent in
+  UTC. `limit` is 1-100.
+- Statuses, errors and end reasons are plain strings, so a value added by the
+  server still parses. A transcript's `content` is a dict.
+- Errors of `encryption_keys` raise `PlatformError`; errors of
+  `update_config()` and `phone_calls` raise `SessionError`. Both carry the
+  server's `code`, such as `encryption_required` or `phone_call_not_found`.
+
+Record redacted calls without encryption:
+
+```python
+user = PineAI(api_key=API_KEY, user_id=managed_user.id)
+user.sessions.update_config(
+    session_id,
+    recording_disclosure="proactive",
+    call_artifacts={"files": ["audio", "transcript"], "variants": ["redacted"]},
+)
+```
+
+Record both variants, encrypted with your key:
+
+```python
+from pathlib import Path
+
+key = partner.platform.encryption_keys.create(
+    name="production", public_key=Path("public.pem").read_text(),
+)
+user.sessions.update_config(
+    session_id,
+    recording_disclosure="proactive",
+    call_artifacts={
+        "files": ["audio", "transcript"],
+        "variants": ["redacted", "unredacted"],
+        "encryption": {"key_id": key.id},
+    },
+)
+```
+
+Stop recording, and the notice with it:
+
+```python
+user.sessions.update_config(session_id, call_artifacts=None, recording_disclosure="disabled")
+```
+
+Read the calls:
+
+```python
+page = user.phone_calls.list(session_id=session_id)
+for item in page.items:
+    call = user.phone_calls.get(item.call_id)
+    if call.artifacts and call.artifacts.redacted:
+        audio = call.artifacts.redacted.audio
+        print(call.end_reason, audio.status if audio else None)
 ```
 
 ### Quotas, balance and usage

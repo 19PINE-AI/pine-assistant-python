@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 CallerID = Literal["user", "platform"]
 AIDisclosure = Literal["disabled", "on_request", "proactive"]
+RecordingDisclosure = Literal["disabled", "proactive"]
 
 
 class SessionInfo(BaseModel):
@@ -35,8 +36,32 @@ class SessionInfo(BaseModel):
         return value
 
 
+class CallArtifactsEncryption(BaseModel):
+    """The encryption key, by the ``id`` of a key registered with ``platform.encryption_keys.create()``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    key_id: str
+
+
+class CallArtifacts(BaseModel):
+    """What is recorded of each call the agent places: ``files`` in each of ``variants``.
+
+    ``encryption`` is ``None`` when the files are not encrypted.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    files: list[str]
+    variants: list[str]
+    encryption: CallArtifactsEncryption | None = None
+
+
 class SessionConfig(BaseModel):
-    """A session's config. ``caller_id`` is ``None`` until set, which acts as ``"user"``."""
+    """A session's config. ``caller_id`` is ``None`` until set, which acts as ``"user"``.
+
+    ``call_artifacts`` is ``None`` when calls are not recorded.
+    """
 
     model_config = ConfigDict(extra="allow")
 
@@ -44,6 +69,8 @@ class SessionConfig(BaseModel):
     # None means a server predating disclosure settings. A plain string, not the
     # update Literal, on purpose: a mode added by the server still parses.
     ai_disclosure: str | None = None
+    recording_disclosure: str | None = None
+    call_artifacts: CallArtifacts | None = None
 
 
 class SessionListResponse(BaseModel):

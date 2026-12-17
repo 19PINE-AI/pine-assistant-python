@@ -247,8 +247,10 @@ class HttpClient(_RequestIdentity):
         return await self._request("PATCH", path, body=body, as_partner=as_partner)
 
     async def delete(self, path: str, params: dict[str, str | int] | None = None, authenticated: bool = True,
-                     *, token: str | None = None) -> Any:
-        return await self._request("DELETE", path, params=params, authenticated=authenticated, token=token)
+                     *, token: str | None = None, as_partner: bool = False) -> Any:
+        return await self._request(
+            "DELETE", path, params=params, authenticated=authenticated, token=token, as_partner=as_partner,
+        )
 
     async def upload(self, path: str, file_path: str, authenticated: bool = True) -> Any:
         """Upload a file via multipart form data."""
@@ -345,8 +347,10 @@ class SyncHttpClient(_RequestIdentity):
         return self._request("PATCH", path, body=body, as_partner=as_partner)
 
     def delete(self, path: str, params: dict[str, str | int] | None = None, authenticated: bool = True,
-               *, token: str | None = None) -> Any:
-        return self._request("DELETE", path, params=params, authenticated=authenticated, token=token)
+               *, token: str | None = None, as_partner: bool = False) -> Any:
+        return self._request(
+            "DELETE", path, params=params, authenticated=authenticated, token=token, as_partner=as_partner,
+        )
 
     def upload(self, path: str, file_path: str, authenticated: bool = True) -> Any:
         import os

@@ -208,3 +208,34 @@ class SessionChargesPage(BaseModel):
 
     charges: list[SessionCharge]
     next_cursor: str | None
+
+
+class EncryptionKey(BaseModel):
+    """A public key that Pine encrypts call files with; only the partner holds its private key.
+
+    ``public_key_sha256`` is the lowercase hex SHA-256 of the key's DER, the
+    name that encrypted files and calls give it. ``deleted_at`` is ``None``
+    until the key is deleted. Times are RFC 3339 strings.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    name: str
+    public_key: str
+    public_key_sha256: str
+    created_at: str
+    deleted_at: str | None
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def normalize_id(cls, value: object) -> str:
+        return SessionInfo.normalize_id(value)
+
+
+class EncryptionKeyList(BaseModel):
+    """The partner's keys, newest first, without the deleted ones."""
+
+    model_config = ConfigDict(extra="allow")
+
+    encryption_keys: list[EncryptionKey]
