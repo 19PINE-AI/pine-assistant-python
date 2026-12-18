@@ -474,7 +474,7 @@ PUT /v2/sessions/{id}/config
 
 | Member | Meaning |
 |---|---|
-| `files` | Required. `"audio"`, `"transcript"` or both. |
+| `files` | Required. `"audio"` (MP3), `"transcript"` or both. |
 | `variants` | Required. `"redacted"`: sensitive values are silent in the audio and placeholders such as `{{account_pin_001}}` in the transcript. `"unredacted"`: the call as spoken. |
 | `encryption` | Optional. `key_id` names one of your [encryption keys](#encryption-keys). Pine then encrypts every file of the call, of both variants. Left out or `null`, the files are not encrypted. |
 
@@ -572,9 +572,23 @@ alone, transcripts too: check the download against `sha256` before you
 decrypt it, as anyone with the public key can make a file that decrypts.
 
 Other members of a call: `direction`, `status`, `duration_seconds`,
-`summary`, `counterpart_name`, `started_at`, `dialed_at`, `answered_at`,
-`ended_at` and `end_reason`, such as `remote_hangup`, `dial_no_answer` or
-`dial_busy`. Only the other party's number is known, in E.164: `to_number` of
+`summary`, `counterpart_name`, `started_at`, `dialed_at`, `answered_at` and
+`ended_at`. The `duration_seconds` of an outbound call includes the ringing;
+the talk time is `ended_at` minus `answered_at`.
+
+`end_reason` says why the call ended. More values may be added:
+
+- `remote_hangup`
+- `agent_hangup`
+- `canceled`
+- `dial_no_answer`
+- `dial_busy`
+- `dial_failed`
+- `silence_timeout`
+- `duration_limit_reached`
+- `error`
+
+Only the other party's number is known, in E.164: `to_number` of
 an outbound call, `from_number` of an inbound one, absent when the caller
 withheld it. An unknown call, or one deleted before, answers 404
 `phone_call_not_found`.
