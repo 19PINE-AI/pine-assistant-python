@@ -581,12 +581,41 @@ the talk time is `ended_at` minus `answered_at`.
 - `remote_hangup`
 - `agent_hangup`
 - `canceled`
-- `dial_no_answer`
-- `dial_busy`
-- `dial_failed`
+- `dial_failed` (the outbound call did not connect)
 - `silence_timeout`
 - `duration_limit_reached`
 - `error`
+
+For an unanswered outbound call, both the list and detail responses can
+include the cause of the final dial attempt. For example, a busy line
+appears as follows.
+
+```json
+{
+  "status": "failed",
+  "end_reason": "dial_failed",
+  "end_reason_details": {"cause": "user_busy"}
+}
+```
+
+When `end_reason` is `dial_failed`, the `end_reason_details` object is
+optional. If present, it must contain a `cause` string. If omitted, the
+specific cause is unknown.
+
+| Cause | Meaning |
+|---|---|
+| `user_busy` | The line was busy. |
+| `no_answer` | The call went unanswered. |
+| `call_rejected` | The call was rejected, possibly by an automated system. |
+| `unallocated_number` | The number was unassigned. |
+| `subscriber_absent` | The subscriber was unavailable. |
+| `user_not_registered` | The user was not registered on the network. |
+| `gateway_down` | The gateway was unavailable. |
+| `network_out_of_order` | The network reported a failure. |
+
+Allow for additional causes. When reporting on older calls, also check
+`end_reason` for `dial_no_answer` and `dial_busy`. These records omit
+`end_reason_details`, and `dial_busy` can include rejected calls.
 
 Only the other party's number is known, in E.164: `to_number` of
 an outbound call, `from_number` of an inbound one, absent when the caller

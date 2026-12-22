@@ -63,6 +63,14 @@ class PhoneCallArtifacts(BaseModel):
     unredacted: PhoneCallVariant | None = None
 
 
+class PhoneCallEndReasonDetails(BaseModel):
+    """The reported cause of the final unsuccessful outbound dial attempt."""
+
+    model_config = ConfigDict(extra="allow")
+
+    cause: str
+
+
 class PhoneCall(BaseModel):
     """One call of the call history; docs/http-api.md says what each member means.
 
@@ -87,6 +95,7 @@ class PhoneCall(BaseModel):
     answered_at: str | None = None
     ended_at: str | None = None
     end_reason: str | None = None
+    end_reason_details: PhoneCallEndReasonDetails | None = None
     updated_at: str
     artifacts: PhoneCallArtifacts | None = None
 
