@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### New
+
+- `phone_calls.list()` and `phone_calls.get()` now expose the optional
+  `PhoneCall.end_reason_details.cause` for failed outbound calls. Older
+  calls retain their original `end_reason` values.
+
 ## [0.5.0rc5] - 2026-12-18
 
 ### New

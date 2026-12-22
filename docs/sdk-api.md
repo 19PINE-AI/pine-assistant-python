@@ -609,6 +609,21 @@ for item in page.items:
         print(call.end_reason, audio.status if audio else None)
 ```
 
+Both `phone_calls.list()` and `phone_calls.get()` return calls with an
+optional `end_reason_details` attribute. When present, it holds a
+`PhoneCallEndReasonDetails` object whose `cause` is a string. You can
+inspect failed dials directly on the page without fetching each call.
+
+```python
+for call in page.items:
+    if call.end_reason == "dial_failed":
+        details = call.end_reason_details
+        print(call.call_id, details.cause if details else "unknown")
+```
+
+See [call history](http-api.md#read-the-calls) for the list of known causes and
+the `dial_busy` and `dial_no_answer` values on older calls.
+
 ### Quotas, balance and usage
 
 A partner client reads its own limits, what it owes, and the credits its

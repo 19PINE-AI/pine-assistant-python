@@ -581,12 +581,75 @@ the talk time is `ended_at` minus `answered_at`.
 - `remote_hangup`
 - `agent_hangup`
 - `canceled`
-- `dial_no_answer`
-- `dial_busy`
-- `dial_failed`
+- `dial_failed` (the outbound call did not connect)
 - `silence_timeout`
 - `duration_limit_reached`
 - `error`
+
+For an unanswered outbound call, both the list and detail responses can
+include the cause of the final dial attempt. For example, a busy line
+appears as follows.
+
+```json
+{
+  "status": "failed",
+  "end_reason": "dial_failed",
+  "end_reason_details": {"cause": "user_busy"}
+}
+```
+
+When `end_reason` is `dial_failed`, the `end_reason_details` object is
+optional. If present, it must contain a `cause` string. If omitted, the
+specific cause is unknown.
+
+**Answer and availability**
+
+| Cause | Meaning |
+|---|---|
+| `user_busy` | The line was busy. |
+| `no_answer` | The call went unanswered. |
+| `no_user_response` | The destination did not signal that it was ringing or had answered. |
+| `call_rejected` | The call was rejected, possibly by an automated system. |
+| `subscriber_absent` | The subscriber was unavailable. |
+| `user_not_registered` | The user was not registered on the network. |
+
+**Number and routing**
+
+| Cause | Meaning |
+|---|---|
+| `unallocated_number` | The number was unassigned. |
+| `no_route_destination` | The network could not find a route to the destination. |
+| `exchange_routing_error` | A telephone exchange encountered a routing error. |
+| `destination_out_of_order` | A fault prevented the network from reaching the destination. |
+| `incompatible_destination` | The destination could not support the requested call parameters. |
+
+**Network, signaling and media**
+
+| Cause | Meaning |
+|---|---|
+| `gateway_down` | The gateway was unavailable. |
+| `network_out_of_order` | The network reported a failure. |
+| `normal_temporary_failure` | The network reported a temporary failure. |
+| `service_not_implemented` | The network did not support the requested service. |
+| `mandatory_ie_missing` | A signaling message lacked a required information element. |
+| `wrong_call_state` | A signaling message was invalid for the current call state. |
+| `recovery_on_timer_expire` | A signaling timer expired. |
+| `media_timeout` | Media packets did not arrive before the timeout. |
+
+**Cancellation and release**
+
+| Cause | Meaning |
+|---|---|
+| `originator_cancel` | The calling side canceled the attempt before answer. |
+| `lose_race` | Another destination in a simultaneous dial answered first. |
+| `manager_request` | A management or API request ended the attempt. |
+| `system_shutdown` | The telephony system shut down during the attempt. |
+| `normal_clearing` | The attempt ended with a normal release signal. This alone does not indicate an answer. |
+| `normal_unspecified` | The network reported a normal release without a specific reason. |
+
+Allow for additional causes. When reporting on older calls, also check
+`end_reason` for `dial_no_answer` and `dial_busy`. These records omit
+`end_reason_details`, and `dial_busy` can include rejected calls.
 
 Only the other party's number is known, in E.164: `to_number` of
 an outbound call, `from_number` of an inbound one, absent when the caller

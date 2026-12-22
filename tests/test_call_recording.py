@@ -14,6 +14,7 @@ from pine_assistant import (
     EncryptionKey,
     EncryptionKeyList,
     PhoneCall,
+    PhoneCallEndReasonDetails,
     PhoneCallPage,
     PineAI,
     PlatformError,
@@ -79,6 +80,17 @@ ENCRYPTED_CALL = {
         },
         "unredacted": {"audio": {"status": "failed", "error": "encryption_failed"}},
     },
+}
+
+FAILED_CALL = {
+    "call_id": CALL_ID,
+    "session_id": "700000000000000002",
+    "direction": "outbound",
+    "status": "failed",
+    "started_at": "2026-12-11T08:00:00Z",
+    "ended_at": "2026-12-11T08:00:03Z",
+    "end_reason": "dial_failed",
+    "updated_at": "2026-12-11T08:00:03Z",
 }
 
 UNRECORDED_CALL = {
@@ -333,6 +345,28 @@ async def test_list_phone_calls_with_filters(sync):
 
 
 @pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize("cause", ["user_busy", "future_cause"])
+async def test_list_and_get_preserve_dial_failure_cause(sync, cause):
+    data = {**FAILED_CALL, "end_reason_details": {"cause": cause}}
+    recorder = Recorder(httpx.Response(200, json=success({"items": [data]})))
+    page = await call(sync, recorder, lambda client: client.phone_calls.list())
+    recorder = Recorder(httpx.Response(200, json=success(data)))
+    detail = await call(sync, recorder, lambda client: client.phone_calls.get(CALL_ID))
+
+    for item in (page.items[0], detail):
+        assert item.end_reason == "dial_failed"
+        assert isinstance(item.end_reason_details, PhoneCallEndReasonDetails)
+        assert item.end_reason_details.cause == cause
+
+
+@pytest.mark.parametrize("reason", ["dial_failed", "dial_busy", "dial_no_answer"])
+def test_phone_call_preserves_end_reason_without_details(reason):
+    item = PhoneCall.model_validate({**FAILED_CALL, "end_reason": reason})
+    assert item.end_reason == reason
+    assert item.end_reason_details is None
+
+
+@pytest.mark.parametrize("sync", [False, True])
 async def test_get_an_encrypted_phone_call(sync):
     recorder = Recorder(httpx.Response(200, json=success(ENCRYPTED_CALL)))
     phone_call = await call(sync, recorder, lambda client: client.phone_calls.get(CALL_ID))
@@ -400,8 +434,12 @@ def test_phone_call_repr_leaves_out_urls_and_transcripts():
     assert phone_call.artifacts.redacted.transcript.content == content
 
 
-async def test_malformed_phone_call_response_is_an_invalid_response():
-    recorder = Recorder(httpx.Response(200, json=success({**ENCRYPTED_CALL, "artifacts": {"redacted": {}}})))
+@pytest.mark.parametrize("data", [
+    {**ENCRYPTED_CALL, "artifacts": {"redacted": {}}},
+    {**FAILED_CALL, "end_reason_details": {}},
+])
+async def test_malformed_phone_call_response_is_an_invalid_response(data):
+    recorder = Recorder(httpx.Response(200, json=success(data)))
     with pytest.raises(SessionError, match="invalid phone call response") as excinfo:
         await call(False, recorder, lambda client: client.phone_calls.get(CALL_ID))
     assert excinfo.value.code == "invalid_response"
