@@ -621,7 +621,7 @@ for call in page.items:
         print(call.call_id, details.cause if details else "unknown")
 ```
 
-See [call history](http-api.md#read-the-calls) for example causes and
+See [call history](http-api.md#read-the-calls) for the list of known causes and
 the `dial_busy` and `dial_no_answer` values on older calls.
 
 ### Quotas, balance and usage
