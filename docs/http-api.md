@@ -181,7 +181,7 @@ steps:
 3. [Act for the managed user](#act-for-a-managed-user) with the key and that
    `id`.
 4. Create a session. If you need them, set `caller_id`, `ai_disclosure`,
-   `recording_disclosure` and `call_artifacts` before the first message; see
+   `recording_disclosure`, `call_artifacts` and `call_limits` before the first message; see
    [Session settings](#session-settings) and [Call recording](#call-recording). Then send the user's request. The
    task then starts on its own; see [How a task runs](#how-a-task-runs).
 5. Follow the task on Socket.IO or over HTTP; see
@@ -472,6 +472,10 @@ destination. Pine uses its own rate table.
   lines of people invited into the call, Pine's service fee or any other charge.
 - Calls to the user are not limited.
 - A call that the amount cannot pay for one second is not placed.
+- In the call history, an answered call that reaches the amount has the
+  `end_reason` `duration_limit_reached`. If the amount runs out while the phone
+  still rings, the call counts as unanswered: `dial_failed` with the cause
+  `no_answer`. Set an amount that leaves enough time for the ringing.
 - The object replaces the stored one whole. Omit `call_limits` to keep it; send
   `null` to remove the limits.
 - The limits apply to the calls placed from then on, and a task the agent

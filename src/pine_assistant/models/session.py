@@ -60,12 +60,13 @@ class CallArtifacts(BaseModel):
 class CallLimits(BaseModel):
     """The limits on each single call the agent places to a third party.
 
-    ``max_telephony_cost_usd`` is the most one call may cost in telephony charges, in US dollars.
+    ``max_telephony_cost_usd`` is the most one call may cost in telephony charges, in US dollars;
+    ``None`` is no cost limit.
     """
 
     model_config = ConfigDict(extra="allow")
 
-    max_telephony_cost_usd: float
+    max_telephony_cost_usd: float | None = None
 
 
 class SessionConfig(BaseModel):

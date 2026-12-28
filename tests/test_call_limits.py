@@ -69,6 +69,7 @@ async def test_call_limits_none_removes_them_and_omitted_keeps_them(sync, settin
     {"max_telephony_cost_usd": float("nan")},
     {"max_telephony_cost_usd": float("inf")},
     {"max_telephony_cost_usd": 2, "max_calls": 1},
+    CallLimits(),
     CallLimits(max_telephony_cost_usd=0),
     CallLimits(max_telephony_cost_usd=2, max_calls=1),
 ])
@@ -77,6 +78,12 @@ async def test_invalid_call_limits_never_send_a_request(sync, call_limits):
         await update(sync, {}, call_limits=call_limits)
 
 
-def test_session_config_keeps_limits_added_by_the_server():
-    config = SessionConfig(call_limits={**LIMITS, "max_calls": 1})
+@pytest.mark.parametrize(("stored", "cost"), [
+    ({**LIMITS, "max_calls": 1}, 2.5),
+    ({"max_telephony_cost_usd": None, "max_calls": 1}, None),
+    ({"max_calls": 1}, None),
+])
+def test_session_config_keeps_limits_added_by_the_server(stored, cost):
+    config = SessionConfig(call_limits=stored)
+    assert config.call_limits.max_telephony_cost_usd == cost
     assert config.call_limits.model_extra == {"max_calls": 1}
