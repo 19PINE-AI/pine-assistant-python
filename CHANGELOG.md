@@ -12,6 +12,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - `phone_calls.list()` and `phone_calls.get()` now expose the optional
   `PhoneCall.end_reason_details.cause` for failed outbound calls. Older
   calls retain their original `end_reason` values.
+- **Limit the telephony cost of a call.**
+  `sessions.update_config(call_limits={"max_telephony_cost_usd": 2})` limits
+  each single call the agent places to a third party for a managed user, in US
+  dollars. `call_limits=None` removes the limits; leaving the argument out
+  keeps them. `SessionConfig.call_limits` has the stored value. On both async
+  and sync clients; an older server answers 400 `invalid_request`. See
+  docs/http-api.md.
 
 ## [0.5.0rc5] - 2026-12-18
 

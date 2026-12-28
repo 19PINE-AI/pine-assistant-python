@@ -489,7 +489,7 @@ are in [Act for a managed user](http-api.md#act-for-a-managed-user),
 | Method | Returns |
 |---|---|
 | `sessions.get_config(session_id)` | `SessionConfig` |
-| `sessions.update_config(session_id, *, caller_id=None, ai_disclosure=None, recording_disclosure=None, call_artifacts=<not passed>)` | `SessionConfig` after the change. Leave `call_artifacts` out to keep recording as it is; `call_artifacts=None` stops it. |
+| `sessions.update_config(session_id, *, caller_id=None, ai_disclosure=None, recording_disclosure=None, call_artifacts=<not passed>, call_limits=<not passed>)` | `SessionConfig` after the change. Leave `call_artifacts` or `call_limits` out to keep it; `None` stops recording or removes the limits. |
 
 What each setting does, who may use it, its defaults and the errors are in
 [Session settings](http-api.md#session-settings).
@@ -513,6 +513,10 @@ What each setting does, who may use it, its defaults and the errors are in
   the other settings, `call_artifacts=None` is sent and stops recording, as
   `None` in `SessionConfig` means. Leave the argument out to keep the stored
   value.
+- `call_limits` is a `CallLimits` or a dict with `max_telephony_cost_usd`, a
+  number above 0; see [Call limits](http-api.md#call-limits). Any other shape
+  raises `ValueError` before any request is sent. `call_limits=None` is sent
+  and removes the limits; leave the argument out to keep them.
 - Both `AsyncPineAI` and `PineAI` support these settings. Errors are raised as
   `SessionError`. When unsure whether a change was saved, call `get_config()`.
 
@@ -523,6 +527,13 @@ config = await client.sessions.update_config(
     session["id"], ai_disclosure="on_request",
 )
 await client.sessions.send_message(session["id"], "Call the clinic to book a visit")
+```
+
+Limit the telephony cost of each call, then remove the limit:
+
+```python
+await client.sessions.update_config(session["id"], call_limits={"max_telephony_cost_usd": 2})
+await client.sessions.update_config(session["id"], call_limits=None)
 ```
 
 ### Call recording

@@ -384,8 +384,8 @@ this message already uses them.
 
 | Request | What it does | SDK |
 |---|---|---|
-| `GET /v2/sessions/{id}/config` | Returns session config with the effective `ai_disclosure` and `recording_disclosure` values, and `call_artifacts`. | `sessions.get_config()` |
-| `PUT /v2/sessions/{id}/config` | Updates supplied session settings. See [Caller ID](#caller-id), [AI disclosure](#ai-disclosure), [Recording disclosure](#recording-disclosure) and [Call recording](#call-recording). | `sessions.update_config()` |
+| `GET /v2/sessions/{id}/config` | Returns session config with the effective `ai_disclosure` and `recording_disclosure` values, `call_artifacts` and `call_limits`. | `sessions.get_config()` |
+| `PUT /v2/sessions/{id}/config` | Updates supplied session settings. See [Caller ID](#caller-id), [AI disclosure](#ai-disclosure), [Recording disclosure](#recording-disclosure), [Call limits](#call-limits) and [Call recording](#call-recording). | `sessions.update_config()` |
 
 #### Caller ID
 
@@ -449,6 +449,37 @@ It defaults to `"disabled"` for all users, and either value may be set.
 Omitted fields stay unchanged; `null` is invalid. A call already placed keeps
 the setting it had when it was created. To record calls, it must be
 `"proactive"`; see [Call recording](#call-recording).
+
+#### Call limits
+
+The config API also accepts `call_limits`, which limits each single call the
+agent places to a third party, not the session's calls together. There is no
+limit until you set one:
+
+```json
+PUT /v2/sessions/{id}/config
+{"call_limits": {"max_telephony_cost_usd": 2}}
+```
+
+`max_telephony_cost_usd` is the most one call may cost in telephony charges, in
+US dollars, and must be above 0. The call ends when it reaches the time the
+amount pays for at the rate of the dialed number, ringing included, or after
+two hours if that comes first. The rate depends on the country and the type of
+number, so the same amount allows a shorter call to a more expensive
+destination. Pine uses its own rate table.
+
+- The amount covers the line to the third party only. It does not include the
+  lines of people invited into the call, Pine's service fee or any other charge.
+- Calls to the user are not limited.
+- A call that the amount cannot pay for one second is not placed.
+- The object replaces the stored one whole. Omit `call_limits` to keep it; send
+  `null` to remove the limits.
+- The limits apply to the calls placed from then on, and a task the agent
+  proposes in the session inherits them.
+- `GET` returns `call_limits` only when limits are set.
+
+This field is for managed users and requires a server with call limits. An
+older server refuses it with 400 `invalid_request`.
 
 ### Call recording
 
