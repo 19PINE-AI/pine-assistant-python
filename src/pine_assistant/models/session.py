@@ -57,10 +57,23 @@ class CallArtifacts(BaseModel):
     encryption: CallArtifactsEncryption | None = None
 
 
+class CallLimits(BaseModel):
+    """The limits on each single call the agent places to a third party.
+
+    ``max_telephony_cost_usd`` is the most one call may cost in telephony charges, in US dollars;
+    ``None`` is no cost limit.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    max_telephony_cost_usd: float | None = None
+
+
 class SessionConfig(BaseModel):
     """A session's config. ``caller_id`` is ``None`` until set, which acts as ``"user"``.
 
-    ``call_artifacts`` is ``None`` when calls are not recorded.
+    ``call_artifacts`` is ``None`` when calls are not recorded, and ``call_limits``
+    is ``None`` when they have no limits.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -71,6 +84,7 @@ class SessionConfig(BaseModel):
     ai_disclosure: str | None = None
     recording_disclosure: str | None = None
     call_artifacts: CallArtifacts | None = None
+    call_limits: CallLimits | None = None
 
 
 class SessionListResponse(BaseModel):

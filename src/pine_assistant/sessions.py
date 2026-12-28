@@ -4,6 +4,7 @@ Sessions REST API — spec section 4.3.
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime
 from enum import Enum
@@ -17,6 +18,7 @@ from pine_assistant.models.session import (
     CallArtifacts,
     CallArtifactsEncryption,
     CallerID,
+    CallLimits,
     RecordingDisclosure,
     SessionConfig,
     SessionHistoryPage,
@@ -140,11 +142,23 @@ def _call_artifacts(call_artifacts: CallArtifacts | dict[str, Any]) -> dict[str,
     return body
 
 
+def _call_limits(call_limits: CallLimits | dict[str, Any]) -> dict[str, Any]:
+    if isinstance(call_limits, CallLimits):
+        call_limits = call_limits.model_dump()
+    if not isinstance(call_limits, dict) or call_limits.keys() != {"max_telephony_cost_usd"}:
+        raise ValueError("call_limits must be a dict with only max_telephony_cost_usd")
+    cost = call_limits["max_telephony_cost_usd"]
+    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost <= 0:
+        raise ValueError("max_telephony_cost_usd must be a number above 0")
+    return {"max_telephony_cost_usd": cost}
+
+
 def _config_update(
     caller_id: CallerID | None,
     ai_disclosure: AIDisclosure | None,
     recording_disclosure: RecordingDisclosure | None,
     call_artifacts: CallArtifacts | dict[str, Any] | None | Literal[_Unset.UNSET],
+    call_limits: CallLimits | dict[str, Any] | None | Literal[_Unset.UNSET],
 ) -> dict[str, Any]:
     body: dict[str, Any] = {}
     if caller_id is not None:
@@ -157,6 +171,10 @@ def _config_update(
         body["call_artifacts"] = None
     elif call_artifacts is not _UNSET:
         body["call_artifacts"] = _call_artifacts(call_artifacts)
+    if call_limits is None:
+        body["call_limits"] = None
+    elif call_limits is not _UNSET:
+        body["call_limits"] = _call_limits(call_limits)
     if not body:
         raise ValueError("provide at least one session config setting")
     return body
@@ -297,6 +315,7 @@ class SessionsAPI:
         ai_disclosure: AIDisclosure | None = None,
         recording_disclosure: RecordingDisclosure | None = None,
         call_artifacts: CallArtifacts | dict[str, Any] | None | Literal[_Unset.UNSET] = _UNSET,
+        call_limits: CallLimits | dict[str, Any] | None | Literal[_Unset.UNSET] = _UNSET,
     ) -> SessionConfig:
         """Update settings for the next calls the agent places in this session.
 
@@ -326,11 +345,19 @@ class SessionsAPI:
         ``"encryption": {"key_id": ...}`` to encrypt every file. It replaces
         the stored value whole and needs recording_disclosure="proactive";
         the server refuses ``"unredacted"`` without encryption. Read the calls
-        with ``phone_calls``. Unlike the other settings, ``call_artifacts=None``
-        is sent: it stops recording, as ``None`` in :class:`SessionConfig`
-        means; leave the argument out to keep the stored value.
+        with ``phone_calls``.
+
+        call_limits limits each single call the agent places to a third party,
+        not the session's calls together: ``{"max_telephony_cost_usd": 2}``
+        ends a call when its telephony charges reach 2 US dollars. It replaces
+        the stored value whole.
+
+        Unlike the other settings, ``None`` is sent for call_artifacts and
+        call_limits, as ``None`` in :class:`SessionConfig` means: it stops
+        recording or removes the limits. Leave the argument out to keep the
+        stored value.
         """
-        body = _config_update(caller_id, ai_disclosure, recording_disclosure, call_artifacts)
+        body = _config_update(caller_id, ai_disclosure, recording_disclosure, call_artifacts, call_limits)
         try:
             return _parse_session_config(await self._http.put(_config_path(session_id), body))
         except PineAIError as exc:
@@ -509,9 +536,10 @@ class SyncSessionsAPI:
         ai_disclosure: AIDisclosure | None = None,
         recording_disclosure: RecordingDisclosure | None = None,
         call_artifacts: CallArtifacts | dict[str, Any] | None | Literal[_Unset.UNSET] = _UNSET,
+        call_limits: CallLimits | dict[str, Any] | None | Literal[_Unset.UNSET] = _UNSET,
     ) -> SessionConfig:
         """Update next-call settings; see :meth:`SessionsAPI.update_config` for semantics."""
-        body = _config_update(caller_id, ai_disclosure, recording_disclosure, call_artifacts)
+        body = _config_update(caller_id, ai_disclosure, recording_disclosure, call_artifacts, call_limits)
         try:
             return _parse_session_config(self._http.put(_config_path(session_id), body))
         except PineAIError as exc:
