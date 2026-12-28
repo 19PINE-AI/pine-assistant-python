@@ -431,9 +431,6 @@ to `"proactive"`; Pine test accounts default to `"disabled"`. The server decides
 which modes a user may set: managed users cannot set `ai_disclosure="disabled"`,
 and the request returns 400 `invalid_request`.
 
-This field requires a server with session disclosure support. An older server
-may silently accept it for test accounts without applying it.
-
 #### Recording disclosure
 
 The config API also accepts `recording_disclosure`, which sets whether the
@@ -454,7 +451,7 @@ the setting it had when it was created. To record calls, it must be
 
 The config API also accepts `call_limits`, which limits each single call the
 agent places to a third party, not the session's calls together. There is no
-limit until you set one:
+telephony cost limit until you set one:
 
 ```json
 PUT /v2/sessions/{id}/config
@@ -470,7 +467,7 @@ destination. Pine uses its own rate table.
 
 - The amount covers the line to the third party only. It does not include the
   lines of people invited into the call, Pine's service fee or any other charge.
-- Calls to the user are not limited.
+- `call_limits` does not apply to calls the agent places to the user.
 - A call that the amount cannot pay for one second is not placed.
 - In the call history, an answered call that reaches the amount has the
   `end_reason` `duration_limit_reached`. If the amount runs out while the phone
@@ -482,8 +479,7 @@ destination. Pine uses its own rate table.
   proposes in the session inherits them.
 - `GET` returns `call_limits` only when limits are set.
 
-This field is for managed users and requires a server with call limits. An
-older server refuses it with 400 `invalid_request`.
+This field is for managed users only.
 
 ### Call recording
 

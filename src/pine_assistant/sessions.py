@@ -319,7 +319,8 @@ class SessionsAPI:
     ) -> SessionConfig:
         """Update settings for the next calls the agent places in this session.
 
-        Change only the settings given; ``None`` leaves a setting unchanged.
+        Change only the settings given. For caller_id, ai_disclosure and
+        recording_disclosure, ``None`` leaves the setting unchanged.
         Calls already placed keep their settings. A 503
         ``session_config_push_failed`` means the value is saved but delivery to
         the running agent was not confirmed; send the same value again. A 500
@@ -347,10 +348,10 @@ class SessionsAPI:
         the server refuses ``"unredacted"`` without encryption. Read the calls
         with ``phone_calls``.
 
-        call_limits limits each single call the agent places to a third party,
-        not the session's calls together: ``{"max_telephony_cost_usd": 2}``
-        ends a call when its telephony charges reach 2 US dollars. It replaces
-        the stored value whole.
+        call_limits applies separately to each call the agent places to a third
+        party. With ``{"max_telephony_cost_usd": 2}``, Pine limits the call to
+        the number of whole seconds that 2 US dollars buys at the dialed
+        number's rate, including ringing. It replaces the stored value whole.
 
         Unlike the other settings, ``None`` is sent for call_artifacts and
         call_limits, as ``None`` in :class:`SessionConfig` means: it stops

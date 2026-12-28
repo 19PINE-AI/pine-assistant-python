@@ -60,8 +60,8 @@ class CallArtifacts(BaseModel):
 class CallLimits(BaseModel):
     """The limits on each single call the agent places to a third party.
 
-    ``max_telephony_cost_usd`` is the most one call may cost in telephony charges, in US dollars;
-    ``None`` is no cost limit.
+    ``max_telephony_cost_usd`` is the most one call may cost in telephony charges, in US dollars.
+    To set it, supply a number above 0. To remove it, pass ``call_limits=None`` to ``update_config()``.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -73,14 +73,14 @@ class SessionConfig(BaseModel):
     """A session's config. ``caller_id`` is ``None`` until set, which acts as ``"user"``.
 
     ``call_artifacts`` is ``None`` when calls are not recorded, and ``call_limits``
-    is ``None`` when they have no limits.
+    is ``None`` when no telephony cost limit is set.
     """
 
     model_config = ConfigDict(extra="allow")
 
     caller_id: str | None = None
-    # None means a server predating disclosure settings. A plain string, not the
-    # update Literal, on purpose: a mode added by the server still parses.
+    # A plain string, not the update Literal, on purpose: a mode added by the
+    # server still parses.
     ai_disclosure: str | None = None
     recording_disclosure: str | None = None
     call_artifacts: CallArtifacts | None = None

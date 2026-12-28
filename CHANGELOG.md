@@ -13,12 +13,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `PhoneCall.end_reason_details.cause` for failed outbound calls. Older
   calls retain their original `end_reason` values.
 - **Limit the telephony cost of a call.**
-  `sessions.update_config(call_limits={"max_telephony_cost_usd": 2})` limits
+  `sessions.update_config(session_id, call_limits={"max_telephony_cost_usd": 2})` limits
   each single call the agent places to a third party for a managed user, in US
   dollars. `call_limits=None` removes the limits; leaving the argument out
   keeps them. `SessionConfig.call_limits` has the stored value. On both async
-  and sync clients; an older server answers 400 `invalid_request`. See
-  docs/http-api.md.
+  and sync clients. See docs/http-api.md.
 
 ## [0.5.0rc5] - 2026-12-18
 
@@ -31,8 +30,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   read the call history, with each call's files per variant, `end_reason`,
   `from_number` and `to_number`. `update_config(call_artifacts=None)` stops
   recording; leaving the argument out keeps it. A `session:tool_status` card
-  has `direction` and `artifacts`. On both async and sync clients; requires a
-  server with Platform API call recording. See docs/http-api.md.
+  has `direction` and `artifacts`. On both async and sync clients. See
+  docs/http-api.md.
 - **Decrypt call files.** docs/http-api.md describes the encrypted file
   format, and examples/decrypt_call_file.py downloads and decrypts a call's
   files with `cryptography`. The SDK itself does not decrypt.
@@ -43,9 +42,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `next_cursor`. See docs/http-api.md for what the figures mean.
 - **Choose AI disclosure.**
   `sessions.update_config(ai_disclosure="on_request")` sets whether the
-  assistant says it is an AI, on both async and sync clients. Requires a
-  server with session disclosure support; an older server may silently accept
-  the setting for test accounts without applying it.
+  assistant says it is an AI, on both async and sync clients.
 - **`caller_id` is no longer required.** `update_config()` changes only the
   settings given; `None` leaves a setting unchanged. A call with nothing to
   change, or an unknown value, raises `ValueError` before sending.

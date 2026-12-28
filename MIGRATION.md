@@ -24,8 +24,7 @@ listed = await client.sessions.list(limit=20)
 session_id = listed.sessions[0].id
 ```
 
-`sessions.list()` now requests `ensure_copilot=false`. This is read-only only
-against a backend that implements the option; older backends may ignore it.
+`sessions.list()` now requests `ensure_copilot=false`, so it is read-only.
 Pass `ensure_copilot=True` only when the legacy side effect is wanted.
 
 ## Synchronous client
