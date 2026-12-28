@@ -95,9 +95,7 @@ async with AsyncPineAI(access_token="...") as client:
     session = await client.sessions.get("123")     # SessionInfo
 ```
 
-The list call sends `ensure_copilot=false` by default. It is read-only when
-used with a backend that supports this query option; older backends may ignore
-it and retain their legacy Copilot behavior.
+The list call sends `ensure_copilot=false` by default, so it is read-only.
 
 Use `await client.sessions.end_task(session_id)` to request a user-ended task;
 the synchronous client provides the same method without `await`. The backend
@@ -499,19 +497,18 @@ What each setting does, who may use it, its defaults and the errors are in
 - `ai_disclosure` is `"proactive"`, `"on_request"` or `"disabled"`.
   `AIDisclosure`, exported from `pine_assistant`, types the modes accepted by
   `update_config()`.
-- `update_config()` changes only the settings given; `None` leaves a setting
+- `update_config()` changes only the settings given. For `caller_id`,
+  `ai_disclosure` and `recording_disclosure`, `None` leaves the setting
   unchanged and is not sent. A call with no setting to change, a non-string or
   an unknown mode raises `ValueError` before any request is sent.
 - `get_config()` returns the effective `ai_disclosure` from the server. It is
-  `None` when an older server omits it. It is read as a plain string, so a
-  mode added later by the server still parses. The SDK does not choose product
-  defaults locally.
+  read as a plain string, so a mode added later by the server still parses.
+  The SDK does not choose product defaults locally.
 - `recording_disclosure` is `"proactive"` or `"disabled"`, typed by
   `RecordingDisclosure`.
 - `call_artifacts` is a `CallArtifacts` or a dict with `files`, `variants`
-  and optionally `encryption`; see [Call recording](#call-recording). Unlike
-  the other settings, `call_artifacts=None` is sent and stops recording, as
-  `None` in `SessionConfig` means. Leave the argument out to keep the stored
+  and optionally `encryption`; see [Call recording](#call-recording). `call_artifacts=None`
+  is sent and stops recording, as `None` in `SessionConfig` means. Leave the argument out to keep the stored
   value.
 - `call_limits` is a `CallLimits` or a dict with `max_telephony_cost_usd`, a
   number above 0; see [Call limits](http-api.md#call-limits). Any other shape
